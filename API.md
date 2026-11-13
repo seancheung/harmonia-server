@@ -205,9 +205,9 @@ information, not their local playback preferences.
 
 ### Native AirPlay playback
 
-`GET /outputs` discovers IPv4 AirPlay 1 / 2 receivers and returns
+The server continuously browses IPv4 AirPlay 1 / 2 services using mDNS. `GET /outputs` reads the in-memory device list and returns
 `{outputs: [{id, name, address, port, type, selected, requires_auth, unsupported_reason?}], protocols: ["airplay1", "airplay2"], maxSelected: 1}`.
-Discovery errors are returned in `error`; an empty list is not a simulated device.
+The list can be empty during initial discovery. Goodbye announcements and record expiry remove departed receivers.
 
 `POST /remote` keeps the queue/transport actions above. `outputs` accepts zero or one ID; multiple IDs are rejected with 400. Discover outputs before selecting one. `pair` is a two-step operation: send `{action:"pair", outputId:"...", pin:""}` to start, then send the same command with the displayed PIN within two minutes. Credentials are stored only on the server. A disconnected client does not cancel the server's active playback.
 

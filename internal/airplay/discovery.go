@@ -276,54 +276,58 @@ func discoverInterface(ctx context.Context, iface *net.Interface) ([]Device, err
 		if e != nil {
 			continue
 		}
-		for _, r := range records {
-			if r.ttl == 0 {
+		applyRecords(records, services, hosts, ask)
+	}
+	return devicesFromServices(services, hosts), nil
+}
+
+func applyRecords(records []dnsRecord, services map[string]*discoveredService, hosts map[string]string, ask func(string, uint16)) {
+	for _, r := range records {
+		if r.ttl == 0 {
+			continue
+		}
+		switch r.typ {
+		case 12:
+			if r.name == "_airplay._tcp.local." || r.name == "_raop._tcp.local." {
+				key := strings.ToLower(r.target)
+				if services[key] == nil {
+					services[key] = &discoveredService{name: strings.TrimSuffix(r.target, "."+r.name), txt: map[string]string{}}
+				}
+				ask(r.target, 33)
+				ask(r.target, 16)
+			}
+		case 33, 16:
+			if !strings.HasSuffix(r.name, "._airplay._tcp.local.") && !strings.HasSuffix(r.name, "._raop._tcp.local.") {
 				continue
 			}
-			switch r.typ {
-			case 12:
-				if r.name == "_airplay._tcp.local." || r.name == "_raop._tcp.local." {
-					key := strings.ToLower(r.target)
-					if services[key] == nil {
-						services[key] = &discoveredService{name: strings.TrimSuffix(r.target, "."+r.name), txt: map[string]string{}}
+			s := services[r.name]
+			if s == nil {
+				s = &discoveredService{name: strings.TrimSuffix(r.name, "._airplay._tcp.local."), txt: map[string]string{}}
+				services[r.name] = s
+			}
+			if r.typ == 33 {
+				s.host = strings.ToLower(r.target)
+				s.port = r.port
+				ask(r.target, 1)
+			} else {
+				data := r.data
+				for len(data) > 0 {
+					n := int(data[0])
+					data = data[1:]
+					if n > len(data) {
+						break
 					}
-					ask(r.target, 33)
-					ask(r.target, 16)
+					k, v, _ := strings.Cut(string(data[:n]), "=")
+					s.txt[strings.ToLower(k)] = v
+					data = data[n:]
 				}
-			case 33, 16:
-				if !strings.HasSuffix(r.name, "._airplay._tcp.local.") && !strings.HasSuffix(r.name, "._raop._tcp.local.") {
-					continue
-				}
-				s := services[r.name]
-				if s == nil {
-					s = &discoveredService{name: strings.TrimSuffix(r.name, "._airplay._tcp.local."), txt: map[string]string{}}
-					services[r.name] = s
-				}
-				if r.typ == 33 {
-					s.host = strings.ToLower(r.target)
-					s.port = r.port
-					ask(r.target, 1)
-				} else {
-					data := r.data
-					for len(data) > 0 {
-						n := int(data[0])
-						data = data[1:]
-						if n > len(data) {
-							break
-						}
-						k, v, _ := strings.Cut(string(data[:n]), "=")
-						s.txt[strings.ToLower(k)] = v
-						data = data[n:]
-					}
-				}
-			case 1:
-				if len(r.data) == 4 {
-					hosts[r.name] = net.IP(r.data).String()
-				}
+			}
+		case 1:
+			if len(r.data) == 4 {
+				hosts[r.name] = net.IP(r.data).String()
 			}
 		}
 	}
-	return devicesFromServices(services, hosts), nil
 }
 
 func csvHas(value, want string) bool {

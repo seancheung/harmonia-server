@@ -68,6 +68,8 @@ func (s *testAirplaySession) Stream(ctx context.Context, reader io.Reader, progr
 func remoteFixture(t *testing.T) (*App, chan *testAirplaySession) {
 	t.Helper()
 	a := testApp(t)
+	a.remote.stopDiscovery()
+	<-a.remote.discoveryDone
 	root := t.TempDir()
 	fixture(t, filepath.Join(root, "song.wav"), "Remote")
 	if e := a.store.Update(func(st *State) error {
@@ -386,10 +388,11 @@ func TestUnsupportedDiscoveredOutputCannotBeSelected(t *testing.T) {
 
 func TestOutputPairingIsShownOnlyWhenRequired(t *testing.T) {
 	a, _ := remoteFixture(t)
-	a.remote.discover = func(context.Context) ([]airplay.Device, error) {
-		return []airplay.Device{{ID: "open"}, {ID: "pin", RequiresAuth: true}, {ID: "paired", RequiresAuth: true}, {ID: "rejected"}}, nil
-	}
 	a.remote.mu.Lock()
+	a.remote.devices = map[string]airplay.Device{}
+	for _, d := range []airplay.Device{{ID: "open"}, {ID: "pin", RequiresAuth: true}, {ID: "paired", RequiresAuth: true}, {ID: "rejected"}} {
+		a.remote.devices[d.ID] = d
+	}
 	a.remote.identity.Credentials["paired"] = airplay.Credentials{}
 	a.remote.identity.Credentials["rejected"] = airplay.Credentials{}
 	a.remote.pairingRequired["rejected"] = true

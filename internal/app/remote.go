@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -73,7 +74,8 @@ type Remote struct {
 	state, lastError           string
 	pairingRequired            map[string]bool
 	devices                    map[string]airplay.Device
-	discover                   func(context.Context) ([]airplay.Device, error)
+	stopDiscovery              context.CancelFunc
+	discoveryDone              chan struct{}
 	connect                    func(context.Context, airplay.Device, string, *airplay.Credentials) (remoteSession, error)
 	openPCM                    func(context.Context, Track, string, RemoteSaved) (io.Reader, func(), error)
 	cancel                     context.CancelFunc
@@ -89,7 +91,7 @@ type Remote struct {
 }
 
 func NewRemote(a *App) (*Remote, error) {
-	r := &Remote{app: a, state: "stop", devices: map[string]airplay.Device{}, end: make(chan remoteEnd, 16), done: make(chan struct{}), saved: RemoteSaved{Volume: 50, Failure: "stop", Repeat: "off", Gain: "off", GainContext: "track", Protect: true}, discover: airplay.Discover}
+	r := &Remote{app: a, state: "stop", devices: map[string]airplay.Device{}, end: make(chan remoteEnd, 16), done: make(chan struct{}), saved: RemoteSaved{Volume: 50, Failure: "stop", Repeat: "off", Gain: "off", GainContext: "track", Protect: true}}
 	r.pairingRequired = map[string]bool{}
 	r.readVolume = airplay.ReadVolume
 	r.openPCM = a.remotePCM
@@ -135,7 +137,19 @@ func NewRemote(a *App) (*Remote, error) {
 	if e := r.saveIdentity(); e != nil {
 		return nil, fmt.Errorf("save AirPlay identity: %w", e)
 	}
-	r.wg.Add(1)
+	ctx, cancel := context.WithCancel(context.Background())
+	r.stopDiscovery = cancel
+	r.discoveryDone = make(chan struct{})
+	r.wg.Add(2)
+	go func() {
+		defer r.wg.Done()
+		defer close(r.discoveryDone)
+		airplay.Browse(ctx, func(devices map[string]airplay.Device) {
+			r.mu.Lock()
+			r.devices = devices
+			r.mu.Unlock()
+		})
+	}()
 	go r.loop()
 	return r, nil
 }
@@ -190,6 +204,7 @@ func (r *Remote) Close() {
 	}
 	r.closed = true
 	close(r.done)
+	r.stopDiscovery()
 	r.cancelPlayback()
 	if r.pairExpiry != nil {
 		r.pairExpiry.Stop()
@@ -308,22 +323,25 @@ func (r *Remote) advanceLocked(manual bool) bool {
 	return false
 }
 func (r *Remote) Outputs(w http.ResponseWriter, req *http.Request) {
-	devices, e := r.discover(req.Context())
-	if e != nil {
-		respond(w, 200, map[string]any{"outputs": []any{}, "error": e.Error()})
-		return
-	}
 	r.mu.Lock()
-	for i := range devices {
-		d := &devices[i]
+	devices := make([]airplay.Device, 0, len(r.devices))
+	for _, d := range r.devices {
 		d.Selected = d.ID == r.saved.Output
-		r.devices[d.ID] = *d
 		if _, ok := r.identity.Credentials[d.ID]; ok {
 			d.RequiresAuth = false
 		}
 		d.RequiresAuth = d.RequiresAuth || r.pairingRequired[d.ID]
+		devices = append(devices, d)
 	}
 	r.mu.Unlock()
+	sort.Slice(devices, func(i, j int) bool {
+		if devices[i].Name == devices[j].Name {
+			return devices[i].ID < devices[j].ID
+		}
+		return devices[i].Name < devices[j].Name
+	})
+	w.Header().Set("Cache-Control", "no-store")
+
 	respond(w, 200, map[string]any{"outputs": devices, "protocols": []string{"airplay1", "airplay2"}, "maxSelected": 1})
 }
 func (r *Remote) Status(w http.ResponseWriter, req *http.Request) {
