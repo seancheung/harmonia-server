@@ -71,10 +71,10 @@ func remoteFixture(t *testing.T) (*App, chan *testAirplaySession) {
 	a.remote.stopDiscovery()
 	<-a.remote.discoveryDone
 	root := t.TempDir()
-	fixture(t, filepath.Join(root, "song.wav"), "Remote")
+	fixture(t, filepath.Join(root, "track.wav"), "Remote")
 	if e := a.store.Update(func(st *State) error {
 		st.Sources = []Source{{ID: "s", Path: root}}
-		st.Tracks = []Track{{ID: "a", SourceID: "s", Path: "song.wav", Duration: 60}, {ID: "b", SourceID: "s", Path: "song.wav", Duration: 60}, {ID: "c", SourceID: "s", Path: "song.wav", Duration: 60}}
+		st.Tracks = []Track{{ID: "a", SourceID: "s", Path: "track.wav", Duration: 60}, {ID: "b", SourceID: "s", Path: "track.wav", Duration: 60}, {ID: "c", SourceID: "s", Path: "track.wav", Duration: 60}}
 		return nil
 	}); e != nil {
 		t.Fatal(e)
@@ -218,7 +218,7 @@ func TestRemoteTimerStopsAtTrackEndWithoutChangingQueue(t *testing.T) {
 	a.remote.mu.Unlock()
 	select {
 	case <-sessions:
-		t.Fatal("timer started following song")
+		t.Fatal("timer started following track")
 	default:
 	}
 }
@@ -294,7 +294,7 @@ func TestRemoteHistorySurvivesPauseAndResume(t *testing.T) {
 	awaitSession(t, sessions)
 	remoteOK(t, a, map[string]any{"action": "pause"})
 	if track := a.store.Tracks([]string{"a"})[0]; track.PlayCount != 1 {
-		t.Fatalf("resume double-counted song: %d", track.PlayCount)
+		t.Fatalf("resume double-counted track: %d", track.PlayCount)
 	}
 }
 func TestRemoteRejectsCorruptIdentityWithoutOverwriting(t *testing.T) {
@@ -432,7 +432,7 @@ func TestRemoteAutomaticQueueAndManualAppend(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	res := request(t, a, "GET", browseURL("/api/queue/query", BrowseQuery{Section: "songs", Sort: "title", Start: "500"}), nil)
+	res := request(t, a, "GET", browseURL("/api/queue/query", BrowseQuery{Section: "tracks", Sort: "title", Start: "500"}), nil)
 	var q struct{ IDs []string }
 	if err := json.Unmarshal(res.Body.Bytes(), &q); err != nil {
 		t.Fatal(err)
@@ -762,10 +762,10 @@ func extendRemoteAudio(t *testing.T, a *App) {
 	t.Helper()
 	root := a.store.Read().Sources[0].Path
 	output := filepath.Join(root, "long.wav")
-	if b, err := exec.Command("ffmpeg", "-v", "error", "-stream_loop", "-1", "-i", filepath.Join(root, "song.wav"), "-t", "60", output).CombinedOutput(); err != nil {
+	if b, err := exec.Command("ffmpeg", "-v", "error", "-stream_loop", "-1", "-i", filepath.Join(root, "track.wav"), "-t", "60", output).CombinedOutput(); err != nil {
 		t.Fatalf("extend fixture: %v: %s", err, b)
 	}
-	if err := os.Rename(output, filepath.Join(root, "song.wav")); err != nil {
+	if err := os.Rename(output, filepath.Join(root, "track.wav")); err != nil {
 		t.Fatal(err)
 	}
 }

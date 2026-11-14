@@ -24,7 +24,7 @@ func TestAudioInfoMatchesActualStream(t *testing.T) {
 	gain := -6.0
 	if err := a.store.Update(func(st *State) error {
 		st.Sources = []Source{{ID: "source", Path: root}}
-		st.Tracks = []Track{{ID: "song", SourceID: "source", Path: "test.wav", Format: "wav", Revision: "v1", TrackGain: &gain}}
+		st.Tracks = []Track{{ID: "track", SourceID: "source", Path: "test.wav", Format: "wav", Revision: "v1", TrackGain: &gain}}
 		st.RuleSets = []RuleSet{{ID: "aac", Rules: []Conversion{{Codec: "aac", OutputBitrate: 128, OutputSampleRate: 44100}}}, {ID: "unmatched", Rules: []Conversion{{Format: "flac", Codec: "mp3"}}}}
 		return nil
 	}); err != nil {
@@ -43,7 +43,7 @@ func TestAudioInfoMatchesActualStream(t *testing.T) {
 		{"?output=airplay&gain=off&ruleSet=aac", "pcm_s16le", 44100, 16, true},
 	} {
 		t.Run(test.query, func(t *testing.T) {
-			res := request(t, a, "GET", "/api/tracks/song/audio-info"+test.query, nil)
+			res := request(t, a, "GET", "/api/tracks/track/audio-info"+test.query, nil)
 			if res.Code != 200 {
 				t.Fatalf("info: %d %s", res.Code, res.Body.String())
 			}
@@ -57,11 +57,11 @@ func TestAudioInfoMatchesActualStream(t *testing.T) {
 			if err := json.Unmarshal(res.Body.Bytes(), &value); err != nil {
 				t.Fatal(err)
 			}
-			if value.TrackID != "song" || value.Revision != "v1" || value.Transcoded != test.converted || value.Output.Codec != test.codec || value.Output.SampleRate != test.rate || value.Output.BitDepth != test.depth || value.Output.Bitrate <= 0 || value.Source.BitDepth != 24 {
+			if value.TrackID != "track" || value.Revision != "v1" || value.Transcoded != test.converted || value.Output.Codec != test.codec || value.Output.SampleRate != test.rate || value.Output.BitDepth != test.depth || value.Output.Bitrate <= 0 || value.Source.BitDepth != 24 {
 				t.Fatalf("unexpected info: %+v", value)
 			}
 			identities[test.query] = value.Identity
-			stream := request(t, a, "GET", "/api/tracks/song/stream"+test.query, nil)
+			stream := request(t, a, "GET", "/api/tracks/track/stream"+test.query, nil)
 			if stream.Code != 200 {
 				t.Fatalf("stream: %d", stream.Code)
 			}
@@ -82,7 +82,7 @@ func TestAudioInfoMatchesActualStream(t *testing.T) {
 		t.Fatalf("missing: %d", res.Code)
 	}
 	a.config.FFprobe = filepath.Join(root, "absent-probe")
-	if res := request(t, a, "GET", "/api/tracks/song/audio-info", nil); res.Code != 422 {
+	if res := request(t, a, "GET", "/api/tracks/track/audio-info", nil); res.Code != 422 {
 		t.Fatalf("probe failure: %d", res.Code)
 	}
 }

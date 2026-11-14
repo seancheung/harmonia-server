@@ -161,7 +161,7 @@ The image health check reads `HARMONIA_LISTEN` at runtime and calls the unauthen
 
 ## Filtering, playlists and history
 
-`GET /api/browse` validates nested `all`/`any` groups, up to 30 total nodes and four group levels. Folder rules match a source ID plus a full directory path and an optional recursive flag. Search covers music metadata and filenames, excluding server file paths. Sorting is stable, with missing values always last. Pagination happens after filtering and sorting; playback selections use `/api/queue/query` with a 500-song automatic loading limit.
+`GET /api/browse` validates nested `all`/`any` groups, up to 30 total nodes and four group levels. Folder rules match a source ID plus a full directory path and an optional recursive flag. Search covers music metadata and filenames, excluding server file paths. Sorting is stable, with missing values always last. Pagination happens after filtering and sorting; playback selections use `/api/queue/query` with a 500-track automatic loading limit.
 
 Ordinary playlists store ordered IDs. An addition containing any duplicate fails atomically. The `move` action uses a one-based position in the complete list. Smart playlists store the same rule tree plus a sort field and direction, and evaluate against current metadata, favorites and counts.
 
@@ -179,7 +179,7 @@ The persistent cache defaults to 5 GiB and evicts least-recently-used inactive e
 
 AirPlay cover artwork is disabled by default; no image or image/none requests are sent. Title, artist, album and playback progress are still sent. To opt in, set `HARMONIA_AIRPLAY_ARTWORK=true` in `.env` (native/Compose), or pass `-e HARMONIA_AIRPLAY_ARTWORK=true` to `docker run`, then restart the server or recreate the container. Empty/unset or invalid values use `false`. When enabled, a cover transport failure before audio starts triggers one reconnect without artwork for that attempt.
 
-AirPlay shuffle plays each distinct queued track once per round. List repeat starts another shuffled round only after that round completes, avoiding the same song across the boundary when alternatives exist. The server owns this order for automatic transitions and the player's shuffle Next button. Round progress is saved with the remote queue; starting a replacement queue or toggling shuffle resets it. Explicitly selecting a song or going back can replay a song intentionally.
+AirPlay shuffle plays each distinct queued track once per round. List repeat starts another shuffled round only after that round completes, avoiding the same track across the boundary when alternatives exist. The server owns this order for automatic transitions and the player's shuffle Next button. Round progress is saved with the remote queue; starting a replacement queue or toggling shuffle resets it. Explicitly selecting a track or going back can replay a track intentionally.
 
 To disable AirPlay (for example, when OwnTone already uses UDP 319/320), set `HARMONIA_DISABLE_AIRPLAY=true` in `.env` for native/Compose deployments, or pass `-e HARMONIA_DISABLE_AIRPLAY=true` to `docker run`. Restart the native server or recreate the container. Browser playback and library APIs remain available. AirPlay is not initialized and opens no discovery or timing sockets; existing pairing and remote queue files are preserved. Set it back to `false` and restart to re-enable. Boolean values follow Go's `strconv.ParseBool` (`true`/`false`, `1`/`0`, and supported case variants); empty/unset values default to `false`, and invalid values log a warning and use `false`.
 
@@ -237,6 +237,6 @@ The next ordinary library scan rereads metadata created by older versions once, 
 
 ### Page APIs
 
-Current Web and iOS clients load `/api/config`, `/api/home` and paginated `/api/browse` responses with ETag revalidation. `/api/library/version` detects changes without downloading tracks. `/api/queue/query` caps Play all at 500 songs on the server. Playlist summaries omit membership IDs. See [API.md](API.md#page-based-clients) for query fields, limits and cache behavior. The old full-library, incremental-sync, track-query and membership endpoints have been removed. Upgrade both clients together with this server.
+Current Web and iOS clients load `/api/config`, `/api/home` and paginated `/api/browse` responses with ETag revalidation. `/api/library/version` detects changes without downloading tracks. `/api/queue/query` caps Play all at 500 tracks on the server. Playlist summaries omit membership IDs. See [API.md](API.md#page-based-clients) for query fields, limits and cache behavior. The old full-library, incremental-sync, track-query and membership endpoints have been removed. Upgrade both clients together with this server.
 
 AirPlay keeps its own persistent repeat and shuffle modes; selecting server output reads them without copying local modes, and returning to local restores local modes. Server settings include a separate playback failure policy (Stop by default, or Skip for source/decode failures). Skip stops after all candidates fail; receiver/transport errors always stop. Clients no longer send conversion rules in AirPlay playback commands.

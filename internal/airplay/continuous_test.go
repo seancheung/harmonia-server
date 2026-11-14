@@ -61,7 +61,7 @@ func TestContinuousAudioPacketsAcrossTrackAndSequenceBoundaries(t *testing.T) {
 		want := make([]byte, PCMBytes)
 		copy(want, pcm[i*PCMBytes:])
 		if !bytes.Equal(raw, alac(want)) {
-			t.Fatalf("packet %d inserted silence or lost PCM at song boundary", i)
+			t.Fatalf("packet %d inserted silence or lost PCM at track boundary", i)
 		}
 	}
 	if err := <-done; err != nil {

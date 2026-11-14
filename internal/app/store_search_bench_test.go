@@ -19,7 +19,7 @@ func BenchmarkIndexedLibrary(b *testing.B) {
 			if i%8 == 0 {
 				mood = "Calm"
 			}
-			st.Tracks = append(st.Tracks, Track{ID: fmt.Sprint(i), Title: fmt.Sprintf("Song %05d", i), Artist: "Artist", Album: "Album", Year: 2000 + i%25, AddedAt: int64(i + 1), Tags: map[string][]string{"mood": {mood, "Extra"}, "bpm": {fmt.Sprint(80 + i%80)}, "artist": {"Artist"}, "album": {"Album"}, "comment": {"Example metadata"}}})
+			st.Tracks = append(st.Tracks, Track{ID: fmt.Sprint(i), Title: fmt.Sprintf("Track %05d", i), Artist: "Artist", Album: "Album", Year: 2000 + i%25, AddedAt: int64(i + 1), Tags: map[string][]string{"mood": {mood, "Extra"}, "bpm": {fmt.Sprint(80 + i%80)}, "artist": {"Artist"}, "album": {"Album"}, "comment": {"Example metadata"}}})
 		}
 		return nil
 	})

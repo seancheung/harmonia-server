@@ -70,7 +70,7 @@ func trackDMAP(track TrackMetadata) []byte {
 }
 
 // Metadata is sent before Stream starts; timestamps use that stream's RTP
-// origin, including the saved seek position rather than a new song at zero.
+// origin, including the saved seek position rather than a new track at zero.
 func (s *Session) Metadata(track TrackMetadata) error {
 	return s.metadataAt(track, s.stamp)
 }

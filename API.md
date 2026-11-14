@@ -9,7 +9,7 @@ Base path: `/api`. Request and response bodies are JSON except `stream` and `cov
 | GET | `/health` | Liveness |
 | GET | `/config` | Sources, conversion rules and shared settings |
 | GET | `/home` | Bounded home sections |
-| GET | `/browse` | Paginated collections and songs |
+| GET | `/browse` | Paginated collections and tracks |
 | GET | `/library/version` | Current page invalidation version |
 | GET | `/queue/query` | Ordered playback selection, maximum 500 IDs |
 | POST | `/tracks/resolve` | Resolve metadata for at most 200 IDs |
@@ -44,7 +44,7 @@ Base path: `/api`. Request and response bodies are JSON except `stream` and `cov
 
 ```json
 {
-  "section": "songs",
+  "section": "tracks",
   "search": "",
   "rule": {
     "mode": "any",
@@ -129,7 +129,7 @@ Examples:
 {"action":"timer","deadline":1893456000000,"finish":true}
 ```
 
-`deadline` is absolute Unix milliseconds. `{action:"timer",deadline:0,finish:true}` means end of current song; `finish:false` with zero cancels. Other actions: `play`, `pause`, `stop`, `next`, `previous`, `select` (zero-based `index`), `seek` (`position` in milliseconds), `volume` (0–100), `repeat` (`off`/`all`/`single`), `shuffle`, `local`, `append` (`ids`, zero-based insertion `position`), `move` (`index`, `position`), `remove` (`index`), `clear`, and `pair` (`outputId`, `pin`).
+`deadline` is absolute Unix milliseconds. `{action:"timer",deadline:0,finish:true}` means end of current track; `finish:false` with zero cancels. Other actions: `play`, `pause`, `stop`, `next`, `previous`, `select` (zero-based `index`), `seek` (`position` in milliseconds), `volume` (0–100), `repeat` (`off`/`all`/`single`), `shuffle`, `local`, `append` (`ids`, zero-based insertion `position`), `move` (`index`, `position`), `remove` (`index`), `clear`, and `pair` (`outputId`, `pin`).
 
 ## Page-based clients
 
@@ -138,12 +138,12 @@ Modern clients do not request `/library` or `/library/changes`, including at sta
 - `GET /config`: sources, conversion rules, and shared settings. Tracks, playlists and folder timestamp maps are omitted.
 - `GET /library/version`: `{version: "opaque revision"}` for lightweight change detection. A changed revision invalidates page caches, not a full-library download.
 - `GET /home`: `{recent, frequent, unheard, artists, total}`. Each section contains at most eight entries. Unheard selection is stable while the library is unchanged.
-- `GET /browse?query=<URL-encoded JSON>`: server-filtered, sorted and paginated songs or collection groups.
+- `GET /browse?query=<URL-encoded JSON>`: server-filtered, sorted and paginated tracks or collection groups.
 - `GET /queue/query?query=<URL-encoded JSON>`: `{ids: [...], limit: 500}`. Ignores page/pageSize and returns up to 500 playable IDs in selection order. With no `start`, or a `start` in the first 500, returns the first 500. For a later `start`, returns the 500 ending at that track. Clients start playback at the selected ID within the returned queue; shuffle chooses a random index in the initial window without reordering it. An absent start track returns 404. Missing files are excluded. Manual queue additions are not subject to this automatic loading limit.
 - `POST /tracks/resolve` with `{ids: [...]}`: `{items: [...]}` in requested order, at most 200 IDs. Queue clients resolve only the server-limited selection in batches of at most 200, preserving the returned order.
 - `GET /playlists?type=all|normal|smart`: list metadata and rules without ordered track IDs, suitable for pickers.
 
-Browse query fields are `section`, `detail`, `preset`, `search`, `rule`, `sort`, `desc`, `page`, `pageSize`, `albums`, `disc`, and `recursive`. Sections are `songs`, `albums`, `artists`, `genres`, `folders`, `favorites`, `recent`, and `playlists`. `detail` is a collection ID; folders use `sourceId|relative/folder`. Presets are `recentlyAdded`, `topSongs`, `topArtists`, and `unheard`. Pages start at one, default to 50 entries, and allow sizes 1–100. Artist/genre details can request album groups with `albums:true`; folder queue requests can include descendants with `recursive:true`.
+Browse query fields are `section`, `detail`, `preset`, `search`, `rule`, `sort`, `desc`, `page`, `pageSize`, `albums`, `disc`, and `recursive`. Sections are `tracks`, `albums`, `artists`, `genres`, `folders`, `favorites`, `recent`, and `playlists`. `detail` is a collection ID; folders use `sourceId|relative/folder`. Presets are `recentlyAdded`, `topTracks`, `topArtists`, and `unheard`. Pages start at one, default to 50 entries, and allow sizes 1–100. Artist/genre details can request album groups with `albums:true`; folder queue requests can include descendants with `recursive:true`.
 
 Browse responses include `items`, `groups`, `folders`, `total`, `trackCount`, `libraryCount`, `page`, `pageSize`, `heading`, `artist`, `year`, and `discs`. Album detail includes `cover`; playlist detail includes metadata in `playlist`. Group previews contain at most four tracks. Lyrics are fetched separately. Filtering precedes pagination; ordinary playlist order is retained.
 
@@ -158,8 +158,8 @@ must first be resolved to `track` or `album`, as for streaming. The response is:
 
 ```json
 {
-  "trackId": "song-id",
-  "revision": "song-revision",
+  "trackId": "track-id",
+  "revision": "track-revision",
   "audioIdentity": "sha256-identity",
   "transcoded": true,
   "source": {
@@ -249,7 +249,7 @@ Save with `POST /remote` and `{action:"gain", gain:"auto", preamp:0, protect:tru
 
 AirPlay repeat/shuffle are server-owned persistent playback state. Clients read them when selecting server output and never copy local modes into the server implicitly. Explicit remote repeat/shuffle controls still update these server modes. Returning to local output restores the client's separately saved local modes. Playback commands omit `ruleSet`; it remains ignored for legacy clients.
 
-`GET /remote` includes `failure: "stop" | "skip"`. Save it with `POST /remote` and `{action:"failure", failure:"skip"}`. Default is `stop`. Skip handles missing/unreadable sources and audio decode failures, bypasses single repeat for the failed track, and never retries a failed track during the same consecutive failure sequence. All candidates failing stops playback even with repeat-all/shuffle. Successful track completion or an explicit playback/navigation command clears that failure sequence. Receiver, pairing and transport errors still stop playback; changing songs cannot fix the output connection. Timer/end-of-track stop requests take precedence over skipping.
+`GET /remote` includes `failure: "stop" | "skip"`. Save it with `POST /remote` and `{action:"failure", failure:"skip"}`. Default is `stop`. Skip handles missing/unreadable sources and audio decode failures, bypasses single repeat for the failed track, and never retries a failed track during the same consecutive failure sequence. All candidates failing stops playback even with repeat-all/shuffle. Successful track completion or an explicit playback/navigation command clears that failure sequence. Receiver, pairing and transport errors still stop playback; changing tracks cannot fix the output connection. Timer/end-of-track stop requests take precedence over skipping.
 
 ### Independent server playback settings API
 

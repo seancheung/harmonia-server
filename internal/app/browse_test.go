@@ -13,7 +13,7 @@ func seedBrowse(t *testing.T) *App {
 	if err := a.store.Update(func(st *State) error {
 		st.Sources = []Source{{ID: "source", Name: "Music"}}
 		for i := 0; i < 240; i++ {
-			st.Tracks = append(st.Tracks, Track{ID: fmt.Sprintf("%03d", i), SourceID: "source", Title: fmt.Sprintf("Song %03d", i), Artist: fmt.Sprintf("Artist %02d", i%12), AlbumArtist: "Album artist", Album: fmt.Sprintf("Album %02d", i%6), Year: 2012, Disc: i%2 + 1, Number: i + 1, AddedAt: int64(i + 1), PlayCount: i % 4, LastPlayed: int64(i), Folder: fmt.Sprintf("Folder %02d", i%3), Cover: "private", Lyrics: "private"})
+			st.Tracks = append(st.Tracks, Track{ID: fmt.Sprintf("%03d", i), SourceID: "source", Title: fmt.Sprintf("Track %03d", i), Artist: fmt.Sprintf("Artist %02d", i%12), AlbumArtist: "Album artist", Album: fmt.Sprintf("Album %02d", i%6), Year: 2012, Disc: i%2 + 1, Number: i + 1, AddedAt: int64(i + 1), PlayCount: i % 4, LastPlayed: int64(i), Folder: fmt.Sprintf("Folder %02d", i%3), Cover: "private", Lyrics: "private"})
 		}
 		st.Playlists = []Playlist{{ID: "normal", Name: "Normal", Tracks: []string{"200", "003", "150"}}, {ID: "smart", Name: "Smart", Smart: true, Rule: &Rule{Field: "playCount", Op: "gt", Value: 0}, Sort: "title"}}
 		return nil
@@ -28,7 +28,7 @@ func browseURL(path string, q BrowseQuery) string {
 }
 func TestBrowsePagesAndQueueLimit(t *testing.T) {
 	a := seedBrowse(t)
-	first := request(t, a, "GET", browseURL("/api/browse", BrowseQuery{Section: "songs", Page: 1, PageSize: 25}), nil)
+	first := request(t, a, "GET", browseURL("/api/browse", BrowseQuery{Section: "tracks", Page: 1, PageSize: 25}), nil)
 	var p BrowsePage
 	if err := json.Unmarshal(first.Body.Bytes(), &p); err != nil {
 		t.Fatal(err)
@@ -36,7 +36,7 @@ func TestBrowsePagesAndQueueLimit(t *testing.T) {
 	if first.Code != 200 || p.Total != 240 || len(p.Items) != 25 || p.Items[0].ID != "000" || p.Items[0].Cover != "" || p.Items[0].Lyrics != "" {
 		t.Fatalf("bad page: %s", first.Body.String())
 	}
-	second := request(t, a, "GET", browseURL("/api/browse", BrowseQuery{Section: "songs", Page: 2, PageSize: 25}), nil)
+	second := request(t, a, "GET", browseURL("/api/browse", BrowseQuery{Section: "tracks", Page: 2, PageSize: 25}), nil)
 	json.Unmarshal(second.Body.Bytes(), &p)
 	if p.Items[0].ID != "025" {
 		t.Fatal("page overlap")
@@ -65,17 +65,17 @@ func TestBrowsePagesAndQueueLimit(t *testing.T) {
 		IDs   []string `json:"ids"`
 		Limit int      `json:"limit"`
 	}
-	res := request(t, a, "GET", browseURL("/api/queue/query", BrowseQuery{Section: "songs"}), nil)
+	res := request(t, a, "GET", browseURL("/api/queue/query", BrowseQuery{Section: "tracks"}), nil)
 	json.Unmarshal(res.Body.Bytes(), &queue)
 	if len(queue.IDs) != 240 || queue.Limit != 500 {
 		t.Fatalf("queue not capped: %s", res.Body.String())
 	}
-	res = request(t, a, "GET", browseURL("/api/queue/query", BrowseQuery{Section: "songs", Start: "150"}), nil)
+	res = request(t, a, "GET", browseURL("/api/queue/query", BrowseQuery{Section: "tracks", Start: "150"}), nil)
 	json.Unmarshal(res.Body.Bytes(), &queue)
 	if len(queue.IDs) != 240 || queue.IDs[0] != "000" || queue.IDs[150] != "150" {
 		t.Fatal("selected track outside first page was not included")
 	}
-	for _, q := range []BrowseQuery{{Section: "bad"}, {Section: "songs", PageSize: 1000}, {Section: "songs", Rule: &Rule{Field: "bad", Op: "eq", Value: "x"}}} {
+	for _, q := range []BrowseQuery{{Section: "bad"}, {Section: "tracks", PageSize: 1000}, {Section: "tracks", Rule: &Rule{Field: "bad", Op: "eq", Value: "x"}}} {
 		if request(t, a, "GET", browseURL("/api/browse", q), nil).Code != 400 {
 			t.Fatal("invalid query accepted")
 		}
@@ -136,8 +136,8 @@ func TestBrowseSearchAndQueueSelection(t *testing.T) {
 	if page.Total != 1 || len(page.Groups) != 1 || page.Groups[0].Name != "Artist 01" || page.Groups[0].Count != 20 {
 		t.Fatalf("group search must retain complete counts: %s", res.Body.String())
 	}
-	if request(t, a, "GET", browseURL("/api/queue/query", BrowseQuery{Section: "songs", Start: "gone"}), nil).Code != 404 {
-		t.Fatal("missing start must not play a different song")
+	if request(t, a, "GET", browseURL("/api/queue/query", BrowseQuery{Section: "tracks", Start: "gone"}), nil).Code != 404 {
+		t.Fatal("missing start must not play a different track")
 	}
 	ids := make([]string, 201)
 	if request(t, a, "POST", "/api/tracks/resolve", map[string]any{"ids": ids}).Code != 400 {
@@ -209,7 +209,7 @@ func TestAutomaticQueueWindow(t *testing.T) {
 	a := seedBrowse(t)
 	if err := a.store.Update(func(st *State) error {
 		for i := 240; i < 650; i++ {
-			st.Tracks = append(st.Tracks, Track{ID: fmt.Sprintf("%03d", i), Title: fmt.Sprintf("Song %03d", i)})
+			st.Tracks = append(st.Tracks, Track{ID: fmt.Sprintf("%03d", i), Title: fmt.Sprintf("Track %03d", i)})
 		}
 		return nil
 	}); err != nil {
@@ -224,7 +224,7 @@ func TestAutomaticQueueWindow(t *testing.T) {
 		{"499", false, "000", "499"}, {"500", false, "001", "500"},
 		{"649", false, "150", "649"}, {"149", true, "648", "149"},
 	} {
-		res := request(t, a, "GET", browseURL("/api/queue/query", BrowseQuery{Section: "songs", Sort: "title", Desc: tc.desc, Start: tc.start, Page: 8}), nil)
+		res := request(t, a, "GET", browseURL("/api/queue/query", BrowseQuery{Section: "tracks", Sort: "title", Desc: tc.desc, Start: tc.start, Page: 8}), nil)
 		var q struct {
 			IDs   []string
 			Limit int
@@ -242,7 +242,7 @@ func TestAutomaticQueueWindow(t *testing.T) {
 	if fmt.Sprint(q.IDs) != "[200 003 150]" {
 		t.Fatal(res.Body.String())
 	}
-	if request(t, a, "GET", browseURL("/api/queue/query", BrowseQuery{Section: "songs", Start: "gone"}), nil).Code != 404 {
+	if request(t, a, "GET", browseURL("/api/queue/query", BrowseQuery{Section: "tracks", Start: "gone"}), nil).Code != 404 {
 		t.Fatal("missing selection accepted")
 	}
 }

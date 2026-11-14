@@ -12,13 +12,13 @@ func TestOriginalAudioMediaRequests(t *testing.T) {
 		t.Run(format.extension, func(t *testing.T) {
 			a := testApp(t)
 			root := t.TempDir()
-			name := "song." + format.extension
+			name := "track." + format.extension
 			if err := os.WriteFile(filepath.Join(root, name), []byte("0123456789"), 0600); err != nil {
 				t.Fatal(err)
 			}
 			if err := a.store.Update(func(st *State) error {
 				st.Sources = []Source{{ID: "source", Path: root}}
-				st.Tracks = []Track{{ID: "song", SourceID: "source", Path: name}}
+				st.Tracks = []Track{{ID: "track", SourceID: "source", Path: name}}
 				return nil
 			}); err != nil {
 				t.Fatal(err)
@@ -27,7 +27,7 @@ func TestOriginalAudioMediaRequests(t *testing.T) {
 			a.cache.ffmpeg = filepath.Join(root, "ffmpeg-must-not-run")
 			for _, query := range []string{"gain=off", "gain=track", "gain=album", "gain=off&preamp=12&protect=true"} {
 				for _, method := range []string{"GET", "HEAD"} {
-					req := httptest.NewRequest(method, "/api/tracks/song/stream?"+query, nil)
+					req := httptest.NewRequest(method, "/api/tracks/track/stream?"+query, nil)
 					if method == "GET" {
 						req.Header.Set("Range", "bytes=0-1")
 					}
@@ -51,17 +51,17 @@ func TestOriginalAudioMediaRequests(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, query := range []string{"gain=track", "gain=off&ruleSet=convert"} {
-				res := request(t, a, "GET", "/api/tracks/song/stream?output=airplay&"+query, nil)
+				res := request(t, a, "GET", "/api/tracks/track/stream?output=airplay&"+query, nil)
 				if res.Code != 422 {
 					t.Fatalf("required conversion bypassed: %s (%d)", query, res.Code)
 				}
 			}
 			// Remote audio is normalized even when gain and preamp cancel out.
-			resUnity := request(t, a, "GET", "/api/tracks/song/stream?output=airplay&gain=track&preamp=-6", nil)
+			resUnity := request(t, a, "GET", "/api/tracks/track/stream?output=airplay&gain=track&preamp=-6", nil)
 			if resUnity.Code != 422 {
 				t.Fatal("remote unity gain must still normalize the audio format")
 			}
-			req := httptest.NewRequest("GET", "/api/tracks/song/stream", nil)
+			req := httptest.NewRequest("GET", "/api/tracks/track/stream", nil)
 			req.Header.Set("Range", "bytes=0-1")
 			req.Header.Set("Origin", "http://localhost:5173")
 			res := httptest.NewRecorder()
@@ -69,7 +69,7 @@ func TestOriginalAudioMediaRequests(t *testing.T) {
 			if res.Code != 206 || res.Body.String() != "01" || res.Header().Get("Content-Type") != format.contentType || res.Header().Get("Content-Range") != "bytes 0-1/10" {
 				t.Fatalf("invalid media response: %d %v", res.Code, res.Header())
 			}
-			req = httptest.NewRequest("GET", "http://192.168.3.50:5173/api/tracks/song/stream", nil)
+			req = httptest.NewRequest("GET", "http://192.168.3.50:5173/api/tracks/track/stream", nil)
 			req.Header.Set("Range", "bytes=0-1")
 			req.Header.Set("Origin", "http://192.168.3.50:5173")
 			res = httptest.NewRecorder()
@@ -77,13 +77,13 @@ func TestOriginalAudioMediaRequests(t *testing.T) {
 			if res.Code != 206 || res.Body.String() != "01" {
 				t.Fatalf("same-origin LAN media request failed: %d %s", res.Code, res.Body.String())
 			}
-			req = httptest.NewRequest("HEAD", "/api/tracks/song/stream", nil)
+			req = httptest.NewRequest("HEAD", "/api/tracks/track/stream", nil)
 			res = httptest.NewRecorder()
 			a.Handler().ServeHTTP(res, req)
 			if res.Code != 200 || res.Body.Len() != 0 || res.Header().Get("Content-Type") != format.contentType {
 				t.Fatal("invalid HEAD response")
 			}
-			req = httptest.NewRequest("OPTIONS", "/api/tracks/song/stream", nil)
+			req = httptest.NewRequest("OPTIONS", "/api/tracks/track/stream", nil)
 			req.Header.Set("Origin", "http://localhost:5173")
 			req.Header.Set("Access-Control-Request-Headers", "range")
 			res = httptest.NewRecorder()

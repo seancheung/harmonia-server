@@ -104,7 +104,7 @@ func browseTracks(st State, q BrowseQuery) ([]Track, *Playlist) {
 		if q.Section == "recent" && t.LastPlayed == 0 {
 			continue
 		}
-		if (q.Preset == "topSongs" || q.Preset == "topArtists") && t.PlayCount == 0 {
+		if (q.Preset == "topTracks" || q.Preset == "topArtists") && t.PlayCount == 0 {
 			continue
 		}
 		if q.Preset == "unheard" && t.PlayCount != 0 {
@@ -166,7 +166,7 @@ func browseTracks(st State, q BrowseQuery) ([]Track, *Playlist) {
 		field = "addedAt"
 		desc = true
 	}
-	if q.Preset == "topSongs" {
+	if q.Preset == "topTracks" {
 		field = "playCount"
 		desc = true
 	}
@@ -186,7 +186,7 @@ func browseTracks(st State, q BrowseQuery) ([]Track, *Playlist) {
 			return max(1, result[i].Disc) < max(1, result[j].Disc)
 		})
 	}
-	if q.Preset == "topSongs" {
+	if q.Preset == "topTracks" {
 		sort.SliceStable(result, func(i, j int) bool {
 			if result[i].PlayCount != result[j].PlayCount {
 				return result[i].PlayCount > result[j].PlayCount
@@ -526,7 +526,7 @@ func decodeBrowse(r *http.Request) (BrowseQuery, error) {
 		return q, err
 	}
 	switch q.Section {
-	case "songs", "favorites", "recent", "albums", "artists", "genres", "playlists", "folders":
+	case "tracks", "favorites", "recent", "albums", "artists", "genres", "playlists", "folders":
 	default:
 		return q, fmt.Errorf("unknown browse section")
 	}
@@ -550,9 +550,9 @@ func (a *App) browse(w http.ResponseWriter, r *http.Request) {
 }
 func (a *App) home(w http.ResponseWriter, r *http.Request) { a.servePage(w, r, homeData) }
 func homeData(st State) any {
-	recent := buildBrowse(st, BrowseQuery{Section: "songs", Preset: "recentlyAdded", PageSize: 8})
-	frequent := buildBrowse(st, BrowseQuery{Section: "songs", Preset: "topSongs", PageSize: 8})
-	unheard, _ := browseTracks(st, BrowseQuery{Section: "songs", Preset: "unheard"})
+	recent := buildBrowse(st, BrowseQuery{Section: "tracks", Preset: "recentlyAdded", PageSize: 8})
+	frequent := buildBrowse(st, BrowseQuery{Section: "tracks", Preset: "topTracks", PageSize: 8})
+	unheard, _ := browseTracks(st, BrowseQuery{Section: "tracks", Preset: "unheard"})
 	// Stable pseudo-random selection keeps ETags useful until the candidate set changes.
 	sort.Slice(unheard, func(i, j int) bool {
 		a, b := sha256.Sum256([]byte(unheard[i].ID)), sha256.Sum256([]byte(unheard[j].ID))

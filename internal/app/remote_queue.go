@@ -121,7 +121,7 @@ func (q *remoteQueueReader) Read(b []byte) (int, error) {
 		}
 		n, err := q.current.pcm.Read(b)
 		// Preserve bytes before looking ahead; io.ReadFull will join the partial
-		// packet to the next song without inserting silence.
+		// packet to the next track without inserting silence.
 		if n > 0 {
 			return n, errWithoutEOF(err)
 		}
@@ -136,7 +136,7 @@ func (q *remoteQueueReader) Read(b []byte) (int, error) {
 		select {
 		case <-q.next.done:
 		default:
-			// Never block the RTP clock on conversion. Drain this song and let
+			// Never block the RTP clock on conversion. Drain this track and let
 			// the normal completion path start the successor when it is ready.
 			return 0, io.EOF
 		}
@@ -165,7 +165,7 @@ func (q *remoteQueueReader) Read(b []byte) (int, error) {
 		if !q.skipArtwork {
 			if err := q.session.ArtworkAt(artwork, uint64(next.start)); err != nil {
 				log.Printf("AirPlay queued artwork for track %s: %v", next.track.ID, err)
-				// A broken control channel must not cause replay of an earlier song.
+				// A broken control channel must not cause replay of an earlier track.
 				if errors.Is(err, airplay.ErrArtworkTransport) {
 					return 0, err
 				}

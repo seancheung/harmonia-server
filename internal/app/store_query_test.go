@@ -19,7 +19,7 @@ func queryFixture(t *testing.T) *Store {
 	t.Cleanup(func() { s.Close() })
 	err = s.Update(func(st *State) error {
 		st.Tracks = []Track{
-			{ID: "a", Title: "ÄBC %_", Artist: "Artist", Album: "Album", Genre: "Rock", Year: 2020, Duration: 128.5, Favorite: true, Path: `Music\song.mp3`, Tags: map[string][]string{"mood": {"Calm", "Happy"}, "bpm": {"bad", " 128.5 "}, "initialkey": {" ", "F#m"}, `a."');--`: {"safe"}}},
+			{ID: "a", Title: "ÄBC %_", Artist: "Artist", Album: "Album", Genre: "Rock", Year: 2020, Duration: 128.5, Favorite: true, Path: `Music\track.mp3`, Tags: map[string][]string{"mood": {"Calm", "Happy"}, "bpm": {"bad", " 128.5 "}, "initialkey": {" ", "F#m"}, `a."');--`: {"safe"}}},
 			{ID: "b", Title: "beta", Artist: "Other", Year: 2024, PlayCount: 3, Tags: map[string][]string{"mood": {"Sad"}, "bpm": {"NaN"}, "tbpm": {"95"}}},
 			{ID: "c", Title: "empty", Tags: map[string][]string{"mood": {"  "}, "bpm": {"no number"}}},
 			{ID: "d", Title: "none"},
@@ -47,7 +47,7 @@ func trackIDs(tracks []Track) []string {
 
 func TestSQLRuleParity(t *testing.T) {
 	s := queryFixture(t)
-	values := map[string]any{"title": "äbc %_", "artist": "Artist", "album": "Album", "genre": "rock", "albumArtist": "", "path": `Music\song.mp3`, "year": 2020, "duration": 128.5, "playCount": 0, "addedAt": 0, "disc": 0, "number": 0, "bitrate": 0, "sampleRate": 0, "bpm": 128.5, "key": "F#m", "favorite": true, "format": "mp3", "tag:mood": "calm", "tag:absent": "x", `tag:a."');--`: "safe"}
+	values := map[string]any{"title": "äbc %_", "artist": "Artist", "album": "Album", "genre": "rock", "albumArtist": "", "path": `Music\track.mp3`, "year": 2020, "duration": 128.5, "playCount": 0, "addedAt": 0, "disc": 0, "number": 0, "bitrate": 0, "sampleRate": 0, "bpm": 128.5, "key": "F#m", "favorite": true, "format": "mp3", "tag:mood": "calm", "tag:absent": "x", `tag:a."');--`: "safe"}
 	for field, val := range values {
 		for _, op := range []string{"eq", "ne", "gt", "gte", "lt", "lte", "contains", "notContains", "isEmpty", "isNotEmpty"} {
 			rule := Rule{Field: field, Op: op, Value: val}

@@ -13,7 +13,7 @@ import (
 func TestArtworkBrowserCache(t *testing.T) {
 	a := testApp(t)
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "song.mp3"), []byte("audio"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "track.mp3"), []byte("audio"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cover := filepath.Join(root, "embedded.jpg")
@@ -28,13 +28,13 @@ func TestArtworkBrowserCache(t *testing.T) {
 	}
 	if err = a.store.Update(func(st *State) error {
 		st.Sources = []Source{{ID: "source", Path: root}}
-		st.Tracks = []Track{{ID: "song", SourceID: "source", Path: "song.mp3", Cover: cover, ArtworkRevision: "revision-one"}}
+		st.Tracks = []Track{{ID: "track", SourceID: "source", Path: "track.mp3", Cover: cover, ArtworkRevision: "revision-one"}}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	get := func(version, etag string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest("GET", "/api/tracks/song/cover?v="+version, nil)
+		req := httptest.NewRequest("GET", "/api/tracks/track/cover?v="+version, nil)
 		if etag != "" {
 			req.Header.Set("If-None-Match", etag)
 		}

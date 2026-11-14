@@ -918,7 +918,7 @@ func (r *Remote) command(b remoteCommand) error {
 		return errors.New("unknown remote command")
 	}
 	// Queue/policy edits invalidate already buffered successors. Restart at the
-	// audible position rather than letting a previously planned song leak through.
+	// audible position rather than letting a previously planned track leak through.
 	switch b.Action {
 	case "append", "move", "remove", "repeat", "shuffle", "timer":
 		r.mu.Lock()

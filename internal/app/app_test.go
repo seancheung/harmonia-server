@@ -64,7 +64,7 @@ func TestPathRules(t *testing.T) {
 	cases := []struct {
 		pattern, path string
 		want          bool
-	}{{"**/*.flac", "song.flac", true}, {"**/*.flac", "a/b/song.flac", true}, {"*.flac", "a/song.flac", false}, {"Jazz", "Jazz/Disc 1/song.flac", true}, {"Jazz", "Jazz Live/song.flac", false}, {"Jazz/**/song?.flac", "Jazz/song1.flac", true}, {"Jazz/**/song?.flac", "Jazz/a/b/song1.flac", true}, {"Jazz/*/song?.flac", "Jazz/a/b/song1.flac", false}}
+	}{{"**/*.flac", "track.flac", true}, {"**/*.flac", "a/b/track.flac", true}, {"*.flac", "a/track.flac", false}, {"Jazz", "Jazz/Disc 1/track.flac", true}, {"Jazz", "Jazz Live/track.flac", false}, {"Jazz/**/track?.flac", "Jazz/track1.flac", true}, {"Jazz/**/track?.flac", "Jazz/a/b/track1.flac", true}, {"Jazz/*/track?.flac", "Jazz/a/b/track1.flac", false}}
 	for _, c := range cases {
 		if got := globMatch(c.pattern, c.path); got != c.want {
 			t.Errorf("%q on %q = %v", c.pattern, c.path, got)
@@ -272,17 +272,17 @@ func TestAuthAndPagination(t *testing.T) {
 	a.config.Token = ""
 	_ = a.store.Update(func(st *State) error {
 		for i := 0; i < 75; i++ {
-			st.Tracks = append(st.Tracks, Track{ID: fmt.Sprint(i), Title: fmt.Sprintf("Song %03d", i), Path: "hidden-keyword.mp3"})
+			st.Tracks = append(st.Tracks, Track{ID: fmt.Sprint(i), Title: fmt.Sprintf("Track %03d", i), Path: "hidden-keyword.mp3"})
 		}
 		return nil
 	})
-	res := request(t, a, "GET", browseURL("/api/browse", BrowseQuery{Section: "songs", Page: 2, PageSize: 25, Sort: "title"}), nil)
+	res := request(t, a, "GET", browseURL("/api/browse", BrowseQuery{Section: "tracks", Page: 2, PageSize: 25, Sort: "title"}), nil)
 	var result struct {
 		Items []Track `json:"items"`
 		Total int     `json:"total"`
 	}
 	_ = json.Unmarshal(res.Body.Bytes(), &result)
-	if len(result.Items) != 25 || result.Total != 75 || result.Items[0].Title != "Song 025" {
+	if len(result.Items) != 25 || result.Total != 75 || result.Items[0].Title != "Track 025" {
 		t.Fatal("pagination after sort failed")
 	}
 	ts, _ := queryTracks(a.store.Read(), Query{Search: "hidden-keyword"})
@@ -381,7 +381,7 @@ func TestScannerIntegration(t *testing.T) {
 }
 func TestCacheIntegration(t *testing.T) {
 	a := testApp(t)
-	p := filepath.Join(t.TempDir(), "song.flac")
+	p := filepath.Join(t.TempDir(), "track.flac")
 	fixture(t, p, "Cache")
 	track := Track{ID: "t", Revision: "1", Size: 123}
 	rule := Conversion{Codec: "mp3", OutputBitrate: 128, OutputSampleRate: 44100}
@@ -533,7 +533,7 @@ func TestLocalArtworkFixture(t *testing.T) {
 }
 
 func TestTempoKeyAndNotContainsFilters(t *testing.T) {
-	song := Track{Artist: "Artist One; Artist Two", Tags: tagArrays(map[string]string{"tbpm": "128.5", "initial_key": "F#m"})}
+	track := Track{Artist: "Artist One; Artist Two", Tags: tagArrays(map[string]string{"tbpm": "128.5", "initial_key": "F#m"})}
 	for _, c := range []struct {
 		rule Rule
 		want bool
@@ -546,7 +546,7 @@ func TestTempoKeyAndNotContainsFilters(t *testing.T) {
 		if err := c.rule.Validate(); err != nil {
 			t.Fatal(err)
 		}
-		if c.rule.Match(song) != c.want {
+		if c.rule.Match(track) != c.want {
 			t.Fatalf("unexpected match: %+v", c.rule)
 		}
 	}
@@ -645,7 +645,7 @@ func TestEmbeddedLyrics(t *testing.T) {
 	if got := embeddedLyrics(tags); got != "Primary" {
 		t.Fatal(got)
 	}
-	path := filepath.Join(t.TempDir(), "song.mp3")
+	path := filepath.Join(t.TempDir(), "track.mp3")
 	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -658,7 +658,7 @@ func TestEmbeddedLyrics(t *testing.T) {
 	a := testApp(t)
 	if err := a.store.Update(func(st *State) error {
 		st.Sources = append(st.Sources, Source{ID: "lyrics-source", Path: filepath.Dir(path)})
-		st.Tracks = append(st.Tracks, Track{ID: "lyrics-track", SourceID: "lyrics-source", Path: "song.mp3", Tags: tagArrays(map[string]string{"lyrics-eng": "Embedded"})})
+		st.Tracks = append(st.Tracks, Track{ID: "lyrics-track", SourceID: "lyrics-source", Path: "track.mp3", Tags: tagArrays(map[string]string{"lyrics-eng": "Embedded"})})
 		return nil
 	}); err != nil {
 		t.Fatal(err)

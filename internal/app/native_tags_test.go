@@ -120,7 +120,7 @@ func TestID3v24NumericGenres(t *testing.T) {
 func TestNativeTagScanMigration(t *testing.T) {
 	a := testApp(t)
 	root := t.TempDir()
-	p := filepath.Join(root, "song.flac")
+	p := filepath.Join(root, "track.flac")
 	fixture(t, p, "Migration")
 	info, err := os.Stat(p)
 	if err != nil {
@@ -128,7 +128,7 @@ func TestNativeTagScanMigration(t *testing.T) {
 	}
 	err = a.store.Update(func(st *State) error {
 		st.Sources = []Source{{ID: "source", Path: root}}
-		st.Tracks = []Track{{ID: "song", SourceID: "source", Path: "song.flac", Modified: info.ModTime().UnixNano(), Size: info.Size(), Revision: "old", Favorite: true, PlayCount: 8}}
+		st.Tracks = []Track{{ID: "track", SourceID: "source", Path: "track.flac", Modified: info.ModTime().UnixNano(), Size: info.Size(), Revision: "old", Favorite: true, PlayCount: 8}}
 		return nil
 	})
 	if err != nil {
@@ -139,7 +139,7 @@ func TestNativeTagScanMigration(t *testing.T) {
 	if track.TagVersion != nativeTagVersion || len(track.Tags["artist"]) == 0 || track.Revision == "old" {
 		t.Fatal("existing metadata was not migrated")
 	}
-	if !track.Favorite || track.PlayCount != 8 || track.ID != "song" {
+	if !track.Favorite || track.PlayCount != 8 || track.ID != "track" {
 		t.Fatal("user data lost during migration")
 	}
 	scanNow(t, a, false)

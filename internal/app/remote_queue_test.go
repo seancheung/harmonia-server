@@ -238,7 +238,7 @@ func TestRemoteContinuousPlaybackUsesOneSession(t *testing.T) {
 	remoteWait(t, a.remote, func() bool { return a.remote.state == "stop" })
 	select {
 	case <-sessions:
-		t.Fatal("reconnected between songs")
+		t.Fatal("reconnected between tracks")
 	default:
 	}
 	if len(s.frames) != 1 || s.frames[0] != 400 {

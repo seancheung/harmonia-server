@@ -180,7 +180,7 @@ func TestRAOPSession(t *testing.T) {
 					t.Fatal(e)
 				}
 				defer s.Close()
-				if e = s.Metadata(TrackMetadata{Title: "Song", Artist: "Artist"}); e != nil {
+				if e = s.Metadata(TrackMetadata{Title: "Track", Artist: "Artist"}); e != nil {
 					t.Fatal(e)
 				}
 				if e = s.Artwork(nil); e != nil {

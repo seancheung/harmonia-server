@@ -3,7 +3,7 @@ package app
 import "math/rand/v2"
 
 // Track IDs, rather than queue positions, keep edits and duplicate occurrences
-// from replaying a song within the same shuffle round. This record also supplies
+// from replaying a track within the same shuffle round. This record also supplies
 // played markers during sequential playback. Called with mu held.
 func (r *Remote) markShuffleLocked() {
 	if len(r.saved.Queue) == 0 {

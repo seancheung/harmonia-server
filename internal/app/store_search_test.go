@@ -72,7 +72,7 @@ func TestDatabasePaginationOnlyDecodesRequestedRows(t *testing.T) {
 		st.Tracks = nil
 		st.Playlists = nil
 		for i := 0; i < 80; i++ {
-			st.Tracks = append(st.Tracks, Track{ID: fmt.Sprint(i), Title: fmt.Sprintf("Song %03d", i)})
+			st.Tracks = append(st.Tracks, Track{ID: fmt.Sprint(i), Title: fmt.Sprintf("Track %03d", i)})
 		}
 		st.Playlists = []Playlist{{ID: "manual", Tracks: []string{"3", "2", "1"}}}
 		return nil

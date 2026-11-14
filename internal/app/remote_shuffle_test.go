@@ -34,7 +34,7 @@ func TestRemoteShuffleEditsAndRestore(t *testing.T) {
 		t.Fatal("stopped early")
 	}
 	second := r.saved.Queue[r.saved.Index]
-	// Reorder, remove the unplayed song, and append a new one.
+	// Reorder, remove the unplayed track, and append a new one.
 	r.saved.Queue = []string{second, "a", "d"}
 	r.saved.Index = 0
 	b, err := json.Marshal(r.saved)
@@ -62,12 +62,12 @@ func TestRemoteShuffleSingleAndModeChanges(t *testing.T) {
 	}
 	r.saved.Repeat = "all"
 	if !r.advanceLocked(false) {
-		t.Fatal("single song should loop")
+		t.Fatal("single track should loop")
 	}
 	r.saved.Queue = []string{"a", "b"}
 	r.saved.Repeat = "single"
 	if !r.advanceLocked(false) || r.saved.Index != 0 {
-		t.Fatal("single repeat should retain song")
+		t.Fatal("single repeat should retain track")
 	}
 	if !r.advanceLocked(true) || r.saved.Index != 1 {
 		t.Fatal("manual next should bypass single repeat")
