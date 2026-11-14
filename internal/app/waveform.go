@@ -70,7 +70,7 @@ func (a *App) waveform(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	revision := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("v1:%s:%s:%d:%d:%f", path, t.Revision, info.Size(), info.ModTime().UnixNano(), t.Duration))))
-	cachePath := filepath.Join(a.config.DataDir, "waveforms", fmt.Sprintf("%x.json", sha256.Sum256([]byte(t.ID))))
+	cachePath := filepath.Join(a.config.CacheDir, "waveforms", fmt.Sprintf("%x.json", sha256.Sum256([]byte(t.ID))))
 	serve := func(data []byte) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "private, no-cache")

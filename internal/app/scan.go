@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -271,7 +269,6 @@ func (s *Scanner) run(ctx context.Context, force bool) {
 			t.Lyrics = localLyrics(p, tagStrings(t.Tags))
 			t.ModifiedAt = info.ModTime().UnixMilli()
 			t.CreatedAt = creationTime(p, info)
-			t.Cover = ""
 			found[rel] = t
 			s.mu.Lock()
 			s.status.Processed++
@@ -477,121 +474,30 @@ func embeddedLyrics(tags map[string]string) string {
 	}
 	return ""
 }
-func (s *Scanner) refreshCovers(ctx context.Context) {
-	st := s.store.Read()
-	sources := map[string]string{}
-	for _, src := range st.Sources {
-		sources[src.ID] = src.Path
+
+var discDirectory = regexp.MustCompile(`(?i)^cd\s*\d+$`)
+
+// Album artwork always comes from the first available track in disc/track order.
+func artworkTrackLess(a, b Track) bool {
+	if a.Disc != b.Disc {
+		if a.Disc == 0 {
+			return false
+		}
+		if b.Disc == 0 {
+			return true
+		}
+		return a.Disc < b.Disc
 	}
-	albums := map[string][]Track{}
-	for _, t := range st.Tracks {
-		if !t.Missing {
-			key := artworkGroup(t)
-			albums[key] = append(albums[key], t)
+	if a.Number != b.Number {
+		if a.Number == 0 {
+			return false
 		}
+		if b.Number == 0 {
+			return true
+		}
+		return a.Number < b.Number
 	}
-	covers := map[string]string{}
-	artworkRevisions := map[string]string{}
-	for id, tracks := range albums {
-		if ctx.Err() != nil {
-			return
-		}
-		sort.Slice(tracks, func(i, j int) bool {
-			a, b := tracks[i], tracks[j]
-			if a.Disc != b.Disc {
-				if a.Disc == 0 {
-					return false
-				}
-				if b.Disc == 0 {
-					return true
-				}
-				return a.Disc < b.Disc
-			}
-			if a.Number != b.Number {
-				if a.Number == 0 {
-					return false
-				}
-				if b.Number == 0 {
-					return true
-				}
-				return a.Number < b.Number
-			}
-			return a.ID < b.ID
-		})
-		checked := map[string]bool{}
-		cover := ""
-		for _, t := range tracks {
-			if ctx.Err() != nil {
-				return
-			}
-			dir := filepath.Join(sources[t.SourceID], filepath.FromSlash(t.Folder))
-			if checked[dir] {
-				continue
-			}
-			checked[dir] = true
-			for _, name := range []string{"cover", "folder", "front"} {
-				for _, ext := range []string{"jpg", "jpeg", "png"} {
-					p := filepath.Join(dir, name+"."+ext)
-					if cover != "" {
-						break
-					}
-					if info, e := os.Stat(p); e == nil && info.Size() < 25*1024*1024 {
-						if f, e := os.Open(p); e == nil {
-							_, _, valid := image.DecodeConfig(f)
-							f.Close()
-							if valid == nil {
-								cover = p
-							}
-						}
-					}
-				}
-			}
-			if cover != "" {
-				break
-			}
-		}
-		if cover == "" {
-			for _, t := range tracks {
-				if ctx.Err() != nil {
-					return
-				}
-				p := filepath.Join(s.artDir, t.ID+"-"+t.Revision+".jpg")
-				if validArtwork(p) {
-					cover = p
-					break
-				}
-				if s.extractArtwork(ctx, filepath.Join(sources[t.SourceID], filepath.FromSlash(t.Path)), p) {
-					cover = p
-					break
-				}
-				_ = os.Remove(p)
-			}
-		}
-		covers[id] = cover
-		if cover != "" {
-			if b, e := os.ReadFile(cover); e == nil {
-				hash := sha256.Sum256(b)
-				artworkRevisions[id] = hex.EncodeToString(hash[:])
-			}
-		}
-	}
-	if e := s.store.Update(func(st *State) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		for i := range st.Tracks {
-			if !st.Tracks[i].Missing {
-				st.Tracks[i].Cover = covers[artworkGroup(st.Tracks[i])]
-				st.Tracks[i].HasCover = covers[artworkGroup(st.Tracks[i])] != ""
-				st.Tracks[i].ArtworkRevision = artworkRevisions[artworkGroup(st.Tracks[i])]
-			}
-		}
-		return nil
-	}); e != nil {
-		if ctx.Err() == nil {
-			s.problem(e)
-		}
-	}
+	return a.ID < b.ID
 }
 
 func validArtwork(path string) bool {
@@ -623,11 +529,4 @@ func (s *Scanner) extractArtwork(ctx context.Context, input, output string) bool
 		_ = os.Remove(output)
 	}
 	return false
-}
-
-func artworkGroup(t Track) string {
-	if t.AlbumID != "" {
-		return t.AlbumID
-	}
-	return entityID("single", t.ID)
 }

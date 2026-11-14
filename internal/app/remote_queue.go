@@ -156,7 +156,7 @@ func (q *remoteQueueReader) Read(b []byte) (int, error) {
 		next.start = q.current.start + q.current.frames
 		var artwork []byte
 		if !q.skipArtwork {
-			artwork, _ = remoteArtwork(next.track.Cover)
+			artwork, _ = remoteArtwork(q.r.app.cachedArtworkPath(next.track.ArtworkRevision))
 		}
 		m := airplay.TrackMetadata{ID: next.track.ID, Title: next.track.Title, Artist: next.track.Artist, Album: next.track.Album, AlbumArtist: next.track.AlbumArtist, Number: next.track.Number, Disc: next.track.Disc, Duration: time.Duration(next.track.Duration * float64(time.Second)), HasArtwork: len(artwork) > 0}
 		if err := q.session.MetadataAt(m, uint64(next.start)); err != nil {

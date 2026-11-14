@@ -21,11 +21,15 @@ func TestRemoteArtworkLifecycle(t *testing.T) {
 	if err := png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "legacy.jpg")
+	path := a.cachedArtworkPath("test-artwork")
 	if err := os.WriteFile(path, encoded.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.store.Update(func(st *State) error { st.Tracks[0].Cover = path; return nil }); err != nil {
+	if err := a.store.Update(func(st *State) error {
+		st.Tracks[0].Cover = path
+		st.Tracks[0].ArtworkRevision = "test-artwork"
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	remoteOK(t, a, map[string]any{"action": "start", "ids": []string{"a", "b"}, "index": 0, "playing": true})

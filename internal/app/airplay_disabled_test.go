@@ -27,7 +27,7 @@ func TestAirPlayDisabled(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	a, err := New(Config{DataDir: data, DisableAirPlay: true, FFmpeg: "missing-ffmpeg", FFprobe: "missing-ffprobe"})
+	a, err := New(Config{CacheDir: t.TempDir(), DataDir: data, DisableAirPlay: true, FFmpeg: "missing-ffmpeg", FFprobe: "missing-ffprobe"})
 	if err != nil {
 		t.Fatal(err)
 	}

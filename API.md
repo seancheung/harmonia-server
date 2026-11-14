@@ -1,6 +1,6 @@
 # HTTP API
 
-Base path: `/api`. Request and response bodies are JSON except `stream` and `cover`. Authentication is `Authorization: Bearer <token>` when configured. Browser media endpoints also accept `?token=...`.
+Base path: `/api`. Request and response bodies are JSON except `stream` and artwork downloads. Authentication is `Authorization: Bearer <token>` when configured. Browser media endpoints also accept `?token=...`.
 
 ## Endpoints
 
@@ -22,7 +22,9 @@ Base path: `/api`. Request and response bodies are JSON except `stream` and `cov
 | PUT | `/tracks/:id/favorite` | `{favorite: true}` |
 | POST | `/tracks/:id/played` | `{session, seconds, completed, seeked}` |
 | GET | `/tracks/:id/stream?ruleSet=:id` | Original or selected conversion; HTTP ranges for completed files |
-| GET | `/tracks/:id/cover` | Album artwork; 404 when absent |
+| GET | `/albums/:id/cover` | JSON artwork information from the first track; 404 when absent |
+| GET | `/tracks/:id/cover` | JSON artwork information for this track; 404 when absent |
+| GET | `/artwork/:revision` | Immutable image bytes shared by all references to the same content |
 | GET | `/tracks/:id/lyrics` | `{lyrics: "..."}` |
 | DELETE | `/recent` | Clear last-played timestamps without resetting counts |
 | POST | `/playlists` | Create ordinary or smart list |
@@ -254,3 +256,9 @@ AirPlay repeat/shuffle are server-owned persistent playback state. Clients read 
 ### Independent server playback settings API
 
 `GET /playback-settings` and `PUT /playback-settings` are available even when AirPlay is disabled or no receiver is configured. Both use `{gain:"off"|"auto"|"track"|"album", preamp:-30..30, protect:boolean, failure:"stop"|"skip"}`. PUT validates and atomically persists the entire group to `playback-settings.json`; invalid input changes nothing. This file is authoritative on restart. Existing `remote.json` settings are migrated when readable and no independent settings file exists. The legacy remote gain/failure commands update the same settings for compatibility. If playback is active, changed gain is applied once while preserving its queue and position; receiver errors are reported in playback status and do not prevent saving settings.
+
+## Artwork metadata
+
+Tracks, album/artist groups and collection detail responses contain `artwork: {"url":"/api/artwork/<sha256>","revision":"<sha256>"}` or `artwork:null`. Clients use the supplied URL directly and attach their token for image requests; no per-item cover lookup is needed. Track responses also include `albumArtwork` for album previews. The explicit track/album cover endpoints return the same `{url,revision}` object, with revalidation caching. Only `/artwork/:revision` returns image bytes and immutable cache headers. No old binary-cover response is supported.
+
+All selections come from stored metadata. Track images follow directory/disc-directory/embedded rules; album images come only from the first non-missing track in disc/track/ID order (unknown numbers last). Artist images come from the first album with artwork in stable album-ID order, independently of list filtering and pagination. Shared content has the same URL across these responses. Filesystem changes become visible after a successful scan.

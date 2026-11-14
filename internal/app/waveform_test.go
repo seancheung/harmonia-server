@@ -73,6 +73,13 @@ func TestWaveformEndpointCache(t *testing.T) {
 	if first.Code != 200 {
 		t.Fatalf("generate: %d %s", first.Code, first.Body.String())
 	}
+	files, err := os.ReadDir(filepath.Join(a.config.CacheDir, "waveforms"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("waveform not written to cache root: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(a.config.DataDir, "waveforms")); !os.IsNotExist(err) {
+		t.Fatal("waveform written under persistent data")
+	}
 	var data waveformData
 	if err := json.Unmarshal(first.Body.Bytes(), &data); err != nil || len(data.Peaks) != 512 || data.Peaks[0] == 0 {
 		t.Fatalf("invalid waveform: %v", err)

@@ -17,6 +17,7 @@ docker pull ghcr.io/seancheung/harmonia-server:latest
 docker run -d --name harmonia-server --restart unless-stopped \
   --network host \
   -v harmonia-data:/data \
+  -v harmonia-cache:/cache \
   -v /absolute/path/to/music:/music:ro \
   -e HARMONIA_ORIGIN=http://localhost:8080 \
   ghcr.io/seancheung/harmonia-server:latest
@@ -56,6 +57,7 @@ services:
       HARMONIA_TOKEN: "${HARMONIA_TOKEN:-}"
     volumes:
       - data:/data
+      - cache:/cache
       - type: bind
         source: ${MUSIC_PATH:?Set MUSIC_PATH in .env}
         target: /music
@@ -71,6 +73,7 @@ services:
 
 volumes:
   data:
+  cache:
 ```
 
 Create a `.env` file beside it:
@@ -82,7 +85,7 @@ HARMONIA_LISTEN=:8090
 HARMONIA_TOKEN=
 ```
 
-Use an existing absolute music directory readable by the container user. The named `data` volume holds library metadata, artwork and cache.
+Use an existing absolute music directory readable by the container user. The named `data` volume holds persistent library metadata and playback settings; the separate `cache` volume holds artwork, transcoding and waveform caches.
 
 For access from another computer, replace `localhost` with the Docker host's LAN IP or hostname, such as `HARMONIA_HOST=192.168.1.20`. This value has no scheme or port. If authentication is desired, set a shared token and enter the same token in the player.
 
@@ -122,7 +125,7 @@ go mod download
 go run ./cmd/harmonia
 ```
 
-The default API is `http://localhost:8090/api`. SQLite, extracted artwork, completed transcodes and remote playback state live under `./data`.
+The default API is `http://localhost:8090/api`. SQLite and playback state live under `./data`; generated artwork, transcodes and waveforms live under `./cache/artwork`, `./cache/transcoding` and `./cache/waveforms`.
 
 Run from the `harmonia-server` directory to automatically load its optional `.env` file at startup. Existing process environment variables take precedence, including explicitly empty values. The file supports literal `KEY=VALUE` entries, optional single/double quotes, comments, and an optional `export` prefix; shell expansion is not performed. Restart `go run ./cmd/harmonia` after editing it. Docker Compose users must run `docker compose up -d` to apply changed environment settings; `docker compose restart` retains the old container environment.
 
@@ -133,8 +136,8 @@ Run from the `harmonia-server` directory to automatically load its optional `.en
 | `HARMONIA_LISTEN` | `:8090` | HTTP listen address |
 | `HARMONIA_AIRPLAY_ARTWORK` | `false` | Send AirPlay cover artwork when `true` or `1`; restart/recreate the server to apply |
 | `HARMONIA_DISABLE_AIRPLAY` | `false` | Disable AirPlay discovery, pairing and remote playback (`true` or `1`); restart/recreate the server to apply |
-| `HARMONIA_DATA` | `./data` (`/data` in Docker) | Writable application data |
-| `HARMONIA_CACHE` | `<HARMONIA_DATA>/cache` | Dedicated writable transcode cache directory |
+| `HARMONIA_DATA` | `./data` (`/data` in Docker) | Persistent database, settings and AirPlay state |
+| `HARMONIA_CACHE` | `./cache` (`/cache` in Docker) | Cache root containing `artwork`, `transcoding` and `waveforms` |
 | `HARMONIA_FFMPEG` | `ffmpeg` | Full FFmpeg executable path |
 | `HARMONIA_FFPROBE` | `ffprobe` | FFprobe executable path |
 | `HARMONIA_ORIGIN` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated permitted browser origins |
@@ -156,7 +159,9 @@ The image health check reads `HARMONIA_LISTEN` at runtime and calls the unauthen
 - Per-source keep/ignore globs use `/`, `*`, `**` and `?`. Ignore takes priority. Empty lines are discarded. Changing rules only takes effect at the next scan.
 - FFprobe reads tags, stream format, duration, sample rate, bitrate and ReplayGain. Artists and genres split only on semicolons.
 - Album identity normalizes album name, sorted album-artist members and year. Missing album artists fall back to track artists, then an unknown artist. Missing years remain distinct.
-- Directory covers are checked independently of audio modification times. The order is `cover`, `folder`, `front`, with JPG, JPEG, PNG within each name. All album directories are checked before embedded artwork. Corrupt images fall through to the next candidate. Artwork content hashes refresh browser image URLs.
+- Track artwork is resolved at scan time: check `cover`, `folder`, `front` (JPG, JPEG, PNG) in the track directory. If its name matches `(?i)^cd\s*\d+$`, check only its parent instead, ignoring images inside the disc directory. If no valid directory image exists, use that track's embedded image. Albums use only their first available track in disc/track/ID order (unknown numbers last); they never fall through to later tracks. Artists use the first album with artwork in stable album-ID order.
+- Artwork resources and source fingerprints, including negative embedded-image results, are persisted in SQLite. Track and collection responses include `artwork: {url, revision}` or `null`. Images are immutable, content-addressed files in `${HARMONIA_CACHE}/artwork` (`/cache/artwork` in Docker). Successful scans remove unreferenced rows and files; failed, cancelled or inaccessible-source scans do not clean artwork. Original music-directory images are never deleted.
+- Schema version 3 requires a fresh database; version 2 is rejected without migration. Existing databases are never automatically deleted.
 - Local `.lrc` or `.txt` sidecars take priority over embedded lyric text. No artwork or lyrics are downloaded.
 
 ## Filtering, playlists and history
@@ -169,7 +174,7 @@ Playback reports use an idempotency session ID. A session counts at 15 seconds o
 
 ## Conversion and caching
 
-Set `HARMONIA_CACHE` to place transcodes on a separate disk. In Docker, mount a dedicated volume at `/cache` and set `HARMONIA_CACHE=/cache`; the container user needs write access. Use a directory exclusively for Harmonia's transcode cache because cache cleanup manages its contents. Restart after changing this setting. Existing cache files are not moved automatically. SQLite, artwork and remote state remain under `HARMONIA_DATA`.
+Set `HARMONIA_CACHE` to choose the common cache root, independently of `HARMONIA_DATA`. Docker defaults to `/cache`, with `/cache/artwork`, `/cache/transcoding` and `/cache/waveforms`; mount a separate writable cache volume there. Transcode limits and clearing apply only to `transcoding`. SQLite, settings and AirPlay state remain under `HARMONIA_DATA`. Restart after changing the root. Old cache directories are neither read nor migrated; rescan the library to rebuild artwork, while transcodes and waveforms regenerate on demand.
 
 Rule sets are ordered. Every configured condition must match; the first matching rule selects output codec, bitrate in kbps and sample rate in Hz. No selection or no match serves the original file directly with HTTP range support. Capabilities come from installed FFmpeg encoders. A conversion failure is reported, not silently retried using another codec.
 
@@ -229,7 +234,7 @@ The next ordinary library scan rereads metadata created by older versions once, 
 
 ### Waveform cache
 
-`GET /api/tracks/{id}/waveform` generates 512 amplitude peaks on demand using FFmpeg. Results are cached under `HARMONIA_DATA/waveforms`, with one replaceable JSON file per track. Changes to the track revision or source file invalidate its cached waveform. Generation is serialized, streams decoded samples without retaining the full audio, and has a 90-second timeout. These small files are separate from the transcoding cache limit. No waveforms are generated during library scans.
+`GET /api/tracks/{id}/waveform` generates 512 amplitude peaks on demand using FFmpeg. Results are cached under `HARMONIA_CACHE/waveforms`, with one replaceable JSON file per track. Changes to the track revision or source file invalidate its cached waveform. Generation is serialized, streams decoded samples without retaining the full audio, and has a 90-second timeout. These small files are separate from the transcoding cache limit. No waveforms are generated during library scans.
 
 ### Playlist list API
 

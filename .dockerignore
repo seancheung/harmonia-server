@@ -1,5 +1,6 @@
 .git
 data
+cache
 *.exe
 coverage.out
 tmp

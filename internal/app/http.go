@@ -35,7 +35,7 @@ func ConfigFromEnv() Config {
 	if err != nil {
 		log.Printf("Invalid HARMONIA_AIRPLAY_ARTWORK value; using false")
 	}
-	return Config{AirPlayArtwork: artwork, Listen: env("HARMONIA_LISTEN", ":8090"), DataDir: env("HARMONIA_DATA", "./data"), CacheDir: os.Getenv("HARMONIA_CACHE"), FFprobe: env("HARMONIA_FFPROBE", "ffprobe"), FFmpeg: env("HARMONIA_FFMPEG", "ffmpeg"), Origin: env("HARMONIA_ORIGIN", "http://localhost:5173,http://127.0.0.1:5173"), Token: os.Getenv("HARMONIA_TOKEN"), DisableAirPlay: disabled}
+	return Config{AirPlayArtwork: artwork, Listen: env("HARMONIA_LISTEN", ":8090"), DataDir: env("HARMONIA_DATA", "./data"), CacheDir: env("HARMONIA_CACHE", "./cache"), FFprobe: env("HARMONIA_FFPROBE", "ffprobe"), FFmpeg: env("HARMONIA_FFMPEG", "ffmpeg"), Origin: env("HARMONIA_ORIGIN", "http://localhost:5173,http://127.0.0.1:5173"), Token: os.Getenv("HARMONIA_TOKEN"), DisableAirPlay: disabled}
 }
 
 type App struct {
@@ -52,27 +52,25 @@ type App struct {
 
 func New(c Config) (*App, error) {
 	if c.CacheDir == "" {
-		c.CacheDir = filepath.Join(c.DataDir, "cache")
+		c.CacheDir = "./cache"
 	}
-	if err := os.MkdirAll(c.CacheDir, 0755); err != nil {
-		return nil, fmt.Errorf("create cache directory: %w", err)
+	for _, name := range []string{"artwork", "transcoding", "waveforms"} {
+		if err := os.MkdirAll(filepath.Join(c.CacheDir, name), 0755); err != nil {
+			return nil, fmt.Errorf("create %s cache directory: %w", name, err)
+		}
 	}
 	s, e := OpenStore(filepath.Join(c.DataDir, "harmonia.sqlite"))
 	if e != nil {
 		return nil, e
 	}
-	art := filepath.Join(c.DataDir, "artwork")
-	if e = os.MkdirAll(art, 0755); e != nil {
-		s.Close()
-		return nil, e
-	}
+	art := filepath.Join(c.CacheDir, "artwork")
 	a := &App{config: c, store: s, waveformSlot: make(chan struct{}, 1)}
 	if e = a.loadPlaybackSettings(); e != nil {
 		s.Close()
 		return nil, e
 	}
 	a.scanner = &Scanner{store: s, ffprobe: c.FFprobe, ffmpeg: c.FFmpeg, artDir: art}
-	a.cache = NewCache(c.CacheDir, c.FFmpeg, s)
+	a.cache = NewCache(filepath.Join(c.CacheDir, "transcoding"), c.FFmpeg, s)
 	if !c.DisableAirPlay {
 		a.remote, e = NewRemote(a)
 		if e != nil {
@@ -187,6 +185,8 @@ func (a *App) Handler() http.Handler {
 	m.HandleFunc("POST /api/playlists/{id}/items", a.playlistItems)
 	m.HandleFunc("GET /api/tracks/{id}/stream", a.stream)
 	m.HandleFunc("GET /api/tracks/{id}/audio-info", a.audioInfo)
+	m.HandleFunc("GET /api/artwork/{revision}", a.artwork)
+	m.HandleFunc("GET /api/albums/{id}/cover", a.albumCover)
 	m.HandleFunc("GET /api/tracks/{id}/cover", a.cover)
 	m.HandleFunc("GET /api/tracks/{id}/waveform", a.waveform)
 	m.HandleFunc("GET /api/tracks/{id}/lyrics", a.lyrics)
@@ -573,41 +573,62 @@ func trackFromState(st State, id string) (Track, string, error) {
 	}
 	return Track{}, "", errors.New("track unavailable")
 }
-func (a *App) cover(w http.ResponseWriter, r *http.Request) {
-	t, _, e := a.track(r.PathValue("id"))
-	if e != nil || t.Cover == "" {
+func (a *App) albumCover(w http.ResponseWriter, r *http.Request) {
+	var first *Track
+	for _, t := range a.store.snapshot().Tracks {
+		if t.AlbumID == r.PathValue("id") && !t.Missing && (first == nil || artworkTrackLess(t, *first)) {
+			track := t
+			first = &track
+		}
+	}
+	if first == nil {
 		http.NotFound(w, r)
 		return
 	}
-	f, err := os.Open(t.Cover)
+	coverInfo(w, r, *first)
+}
+
+func (a *App) cover(w http.ResponseWriter, r *http.Request) {
+	st := a.store.TrackState(r.PathValue("id"))
+	if len(st.Tracks) == 0 || st.Tracks[0].Missing {
+		http.NotFound(w, r)
+		return
+	}
+	coverInfo(w, r, st.Tracks[0])
+}
+
+func coverInfo(w http.ResponseWriter, r *http.Request, t Track) {
+	art := trackArtwork(t)
+	if art == nil {
+		http.NotFound(w, r)
+		return
+	}
+	pageJSON(w, r, art)
+}
+
+func (a *App) artwork(w http.ResponseWriter, r *http.Request) {
+	revision := r.PathValue("revision")
+	var mime string
+	if err := a.store.queryDB.QueryRow("SELECT mime FROM artworks WHERE id=?", revision).Scan(&mime); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	path := a.cachedArtworkPath(revision)
+	file, err := os.Open(path)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	defer f.Close()
-	info, err := f.Stat()
+	defer file.Close()
+	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		http.NotFound(w, r)
 		return
 	}
-	// Only a matching content revision is safe for long-lived browser caching.
-	w.Header().Set("Cache-Control", "private, no-cache")
-	if t.ArtworkRevision != "" {
-		w.Header().Set("ETag", fmt.Sprintf("%q", t.ArtworkRevision))
-		if r.URL.Query().Get("v") == t.ArtworkRevision {
-			w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-		}
-	}
-	// Cached artwork may contain PNG bytes despite a legacy .jpg filename.
-	var header [512]byte
-	n, _ := f.Read(header[:])
-	w.Header().Set("Content-Type", http.DetectContentType(header[:n]))
-	if _, err = f.Seek(0, 0); err != nil {
-		w.Header().Set("Cache-Control", "no-store")
-		http.Error(w, "artwork unavailable", 500)
-		return
-	}
-	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	w.Header().Set("ETag", fmt.Sprintf("%q", revision))
+	w.Header().Set("Content-Type", mime)
+	http.ServeContent(w, r, "artwork", time.Time{}, file)
 }
 func (a *App) lyrics(w http.ResponseWriter, r *http.Request) {
 	t, _, e := a.track(r.PathValue("id"))

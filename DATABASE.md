@@ -1,6 +1,6 @@
 # Database and update model
 
-The database is a relational SQLite database (`harmonia.sqlite`, schema version 2), not a serialized library document. Canonical DDL is in [`internal/app/schema.sql`](internal/app/schema.sql); disposable lookup tables and indexes are defined in [`internal/app/search_schema.sql`](internal/app/search_schema.sql) and `store_search.go`.
+The database is a relational SQLite database (`harmonia.sqlite`, schema version 3), not a serialized library document. Canonical DDL is in [`internal/app/schema.sql`](internal/app/schema.sql); disposable lookup tables and indexes are defined in [`internal/app/search_schema.sql`](internal/app/search_schema.sql) and `store_search.go`.
 
 ## Entities and relationships
 
@@ -58,7 +58,7 @@ Even a single value is an array. There is no separate `tag_values` column or `ta
 
 The internal SQL query engine compiles validated rules to parameterized SQL. Common properties (favorite, year, play count, etc.) query ordinary columns. Arbitrary `tag:*` rules query `track_tag_index`, binding both the tag name and comparison value. Equality/range queries use `(tag_name,value_key,track_id)`; empty/nonempty queries use `(tag_name,nonempty,track_id)`. No user-controlled SQL is interpolated. Positive tag conditions match any value; `ne` and `notContains` require no value to match. A missing array or one containing only blank strings is empty. BPM/key aliases use the first valid/nonempty value in alias and array order. Unicode case folding matches Go semantics.
 
-The JSON object remains the source of truth. `track_search` and `track_tag_index` are rebuildable projections, updated in the same transaction as scanned/edited track metadata and deleted through foreign-key cascades. Favorite and playback-counter updates do not rebuild them. On startup, missing structures are created and backfilled from existing schema-v2 tracks without deleting library data or requiring a rescan; subsequent starts do not reindex existing records. This is not support for the older single-row library format.
+The JSON object remains the source of truth. `track_search` and `track_tag_index` are rebuildable projections, updated in the same transaction as scanned/edited track metadata and deleted through foreign-key cascades. Favorite and playback-counter updates do not rebuild them. On startup, missing structures are created and backfilled from existing schema-v3 tracks without deleting library data or requiring a rescan; subsequent starts do not reindex existing records. This is not support for the older single-row library format.
 
 BPM/key are extracted once on metadata writes. Normalized artist/album/album-artist/genre/title conditions use indexed text columns, preserving the existing whole-display-string semantics (an exact genre rule does not silently become membership in one genre). Years and playback-session foreign keys have indexes. Full sort indexes preserve empty-last ordering, ties and both directions for added date/title; unfiltered lists walk those indexes. Filtered queries let SQLite choose the selective index and may sort their smaller result. Arbitrary substring matching still scans values for the selected tag or candidate tracks; ordinary B-tree indexes do not accelerate arbitrary substring matching.
 
@@ -85,3 +85,9 @@ go run ./cmd/harmonia --init-db
 This loads the usual `.env` / `HARMONIA_DATA` configuration, creates the schema and exits without starting playback or HTTP services. A normal server start also initializes a fresh database. When resetting an existing installation, also clear its saved `remote.json` queue because its track IDs refer to the old library. Music source files are not modified.
 
 Schema changes are explicit in `schema.sql`; bump the schema version when introducing a future incompatible layout. Backups should use SQLite's backup facilities or be taken with the server stopped so WAL contents are included consistently.
+
+## Artwork schema (version 3)
+
+`artworks` stores content hashes, immutable cache paths, MIME types and sizes. `artwork_sources` stores canonical source paths, size/mtime fingerprints and artwork IDs, including empty IDs for sources without embedded pictures. `tracks.artwork_revision` associates tracks with these resources. Response `artwork` and `albumArtwork` objects are derived from the stored metadata and are not JSON blobs in SQL. Source and resource rows are committed with track associations; unreferenced cache files are collected only after successful scans. Version 2 databases are rejected; no migration is provided.
+
+Persistent database and settings belong under `HARMONIA_DATA` (Docker: `/data`). Generated image files belong under `HARMONIA_CACHE/artwork` (Docker: `/cache/artwork`), alongside separate `transcoding` and `waveforms` cache subdirectories. Artwork paths recorded in the database do not override the configured cache root; successful scans rebuild missing image files there. No old-directory fallback or migration is provided.

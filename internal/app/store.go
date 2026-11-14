@@ -56,8 +56,8 @@ func OpenStore(file string) (*Store, error) {
 	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return fail(err)
 	}
-	if version != 0 && version != 2 {
-		return fail(fmt.Errorf("unsupported database version %d", version))
+	if version != 0 && version != 3 {
+		return fail(fmt.Errorf("unsupported database version %d; initialize a fresh schema-v3 database (no migration is supported)", version))
 	}
 	if version == 0 {
 		tx, err := db.Begin()
@@ -102,6 +102,10 @@ func OpenStore(file string) (*Store, error) {
 	return s, nil
 }
 func (s *Store) indexTracks() {
+	albums, _ := catalogArtwork(s.state)
+	for i := range s.state.Tracks {
+		s.state.Tracks[i].AlbumArtwork = albums[s.state.Tracks[i].AlbumID]
+	}
 	s.trackIndex = make(map[string]int, len(s.state.Tracks))
 	for i, t := range s.state.Tracks {
 		s.trackIndex[t.ID] = i
@@ -234,6 +238,7 @@ func (s *Store) update(fn func(*State) error, metadata bool) error {
 				next.Tracks[i].Tags = map[string][]string{}
 			}
 			next.Tracks[i].AlbumID = albumKey(next.Tracks[i], next.TagSeparators)
+			next.Tracks[i].Artwork = trackArtwork(next.Tracks[i])
 			ids[next.Tracks[i].ID] = true
 		}
 		for i := range next.Playlists {

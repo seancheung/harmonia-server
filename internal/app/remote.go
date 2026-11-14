@@ -430,7 +430,7 @@ func (r *Remote) start() error {
 		var artwork []byte
 		if !skipArtwork {
 			var artworkErr error
-			artwork, artworkErr = remoteArtwork(track.Cover)
+			artwork, artworkErr = remoteArtwork(r.app.cachedArtworkPath(track.ArtworkRevision))
 			if artworkErr != nil {
 				log.Printf("AirPlay artwork for track %s: %v", track.ID, artworkErr)
 			}

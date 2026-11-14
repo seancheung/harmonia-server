@@ -163,6 +163,14 @@ func (s *Store) persistChanges(tx *sql.Tx, before, next State, metadata bool) er
 		return err
 	}
 	if !metadata {
+		if err := changedRows(before.ArtworkAssets, next.ArtworkAssets, func(v ArtworkAsset) string { return v.ID }, func(v ArtworkAsset) error { return upsertModel(tx, "artworks", v) }, remove("artworks")); err != nil {
+			return err
+		}
+		if err := changedRows(before.ArtworkSources, next.ArtworkSources, func(v ArtworkSource) string { return v.ID }, func(v ArtworkSource) error { return upsertModel(tx, "artwork_sources", v) }, remove("artwork_sources")); err != nil {
+			return err
+		}
+	}
+	if !metadata {
 		old := before.Tracks
 		// A separator change also rebuilds artist and genre associations.
 		if before.TagSeparators != next.TagSeparators {
@@ -250,6 +258,13 @@ func (s *Store) persistChanges(tx *sql.Tx, before, next State, metadata bool) er
 	return nil
 }
 func (s *Store) load() error {
+	var artworkErr error
+	if s.state.ArtworkAssets, artworkErr = readModels[ArtworkAsset](s.db, "artworks", "ORDER BY id"); artworkErr != nil {
+		return artworkErr
+	}
+	if s.state.ArtworkSources, artworkErr = readModels[ArtworkSource](s.db, "artwork_sources", "ORDER BY id"); artworkErr != nil {
+		return artworkErr
+	}
 	var err error
 	if s.state.Sources, err = readModels[Source](s.db, "sources", "WHERE active=1 ORDER BY rowid"); err != nil {
 		return err

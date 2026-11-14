@@ -21,7 +21,7 @@ import (
 
 func testApp(t *testing.T) *App {
 	t.Helper()
-	a, e := New(Config{DataDir: t.TempDir(), FFprobe: "ffprobe", FFmpeg: "ffmpeg", Origin: "http://localhost:5173"})
+	a, e := New(Config{CacheDir: t.TempDir(), DataDir: t.TempDir(), FFprobe: "ffprobe", FFmpeg: "ffmpeg", Origin: "http://localhost:5173"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -29,29 +29,45 @@ func testApp(t *testing.T) *App {
 	return a
 }
 func TestCacheDirectoryConfig(t *testing.T) {
+	t.Chdir(t.TempDir())
 	for _, custom := range []bool{false, true} {
 		data := t.TempDir()
-		cache := ""
-		want := filepath.Join(data, "cache")
+		cache, want := "", "./cache"
 		if custom {
-			cache = filepath.Join(t.TempDir(), "transcodes")
+			cache = filepath.Join(t.TempDir(), "custom-cache")
 			want = cache
 		}
 		t.Setenv("HARMONIA_DATA", data)
 		t.Setenv("HARMONIA_CACHE", cache)
-		a, err := New(ConfigFromEnv())
+		config := ConfigFromEnv()
+		config.DisableAirPlay = true
+		a, err := New(config)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if a.cache.dir != want {
-			t.Errorf("cache directory = %q, want %q", a.cache.dir, want)
+		if a.cache.dir != filepath.Join(want, "transcoding") {
+			t.Errorf("transcoding cache = %q", a.cache.dir)
 		}
-		if info, err := os.Stat(want); err != nil || !info.IsDir() {
-			t.Errorf("cache directory was not created: %v", err)
+		if a.scanner.artDir != filepath.Join(want, "artwork") {
+			t.Errorf("artwork cache = %q", a.scanner.artDir)
+		}
+		for _, name := range []string{"artwork", "transcoding", "waveforms"} {
+			if info, err := os.Stat(filepath.Join(want, name)); err != nil || !info.IsDir() {
+				t.Errorf("missing %s cache: %v", name, err)
+			}
+		}
+		for _, name := range []string{"cache", "artwork", "waveforms"} {
+			if _, err := os.Stat(filepath.Join(data, name)); !os.IsNotExist(err) {
+				t.Errorf("cache created in persistent data: %s", name)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(data, "harmonia.sqlite")); err != nil {
+			t.Fatal("database missing from data directory", err)
 		}
 		a.Close()
 	}
 }
+
 func request(t *testing.T, a *App, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	b, _ := json.Marshal(body)
@@ -455,20 +471,20 @@ func TestCoverRefreshWithoutAudioChanges(t *testing.T) {
 	writeCover("folder.png", color.RGBA{R: 255, A: 255})
 	scanNow(t, a, false)
 	first := a.store.Read().Tracks[0]
-	if !first.HasCover || filepath.Base(first.Cover) != "folder.png" {
+	if !first.HasCover || filepath.Dir(first.Cover) != a.scanner.artDir {
 		t.Fatal("directory cover missing")
 	}
 	writeCover("cover.png", color.RGBA{B: 255, A: 255})
 	scanNow(t, a, false)
 	second := a.store.Read().Tracks[0]
-	if second.Revision != first.Revision || second.ArtworkRevision == first.ArtworkRevision || filepath.Base(second.Cover) != "cover.png" {
+	if second.Revision != first.Revision || second.ArtworkRevision == first.ArtworkRevision {
 		t.Fatal("cover update required an audio change")
 	}
 	if e := os.WriteFile(filepath.Join(root, "cover.jpg"), []byte("not an image"), 0600); e != nil {
 		t.Fatal(e)
 	}
 	scanNow(t, a, false)
-	if filepath.Base(a.store.Read().Tracks[0].Cover) != "cover.png" {
+	if a.store.Read().Tracks[0].ArtworkRevision != second.ArtworkRevision {
 		t.Fatal("unreadable cover prevented fallback")
 	}
 	_ = os.Remove(filepath.Join(root, "cover.jpg"))
@@ -506,7 +522,8 @@ func TestEmbeddedArtworkCopyAndRepair(t *testing.T) {
 	if err != nil || !bytes.Equal(copied, original.Bytes()) {
 		t.Fatal("embedded artwork was not copied losslessly", err)
 	}
-	response := request(t, a, "GET", "/api/tracks/"+first.ID+"/cover", nil)
+	art := coverResponse(t, a, "/api/albums/"+first.AlbumID+"/cover")
+	response := request(t, a, "GET", art.URL, nil)
 	if response.Code != 200 || response.Header().Get("Content-Type") != "image/png" {
 		t.Fatal("incorrect artwork response", response.Code, response.Header())
 	}

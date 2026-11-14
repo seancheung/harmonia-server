@@ -26,21 +26,23 @@ type BrowseQuery struct {
 }
 
 type BrowseGroup struct {
-	ID         string  `json:"id"`
-	Name       string  `json:"name"`
-	Artist     string  `json:"artist"`
-	Year       int     `json:"year"`
-	Count      int     `json:"count"`
-	AlbumCount int     `json:"albumCount"`
-	PlayCount  int     `json:"playCount"`
-	AddedAt    int64   `json:"addedAt"`
-	ModifiedAt int64   `json:"modifiedAt"`
-	CreatedAt  int64   `json:"createdAt"`
-	Smart      bool    `json:"smart"`
-	Tracks     []Track `json:"tracks"`
+	Artwork    *Artwork `json:"artwork"`
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Artist     string   `json:"artist"`
+	Year       int      `json:"year"`
+	Count      int      `json:"count"`
+	AlbumCount int      `json:"albumCount"`
+	PlayCount  int      `json:"playCount"`
+	AddedAt    int64    `json:"addedAt"`
+	ModifiedAt int64    `json:"modifiedAt"`
+	CreatedAt  int64    `json:"createdAt"`
+	Smart      bool     `json:"smart"`
+	Tracks     []Track  `json:"tracks"`
 }
 
 type BrowsePage struct {
+	Artwork      *Artwork      `json:"artwork"`
 	Items        []Track       `json:"items"`
 	Groups       []BrowseGroup `json:"groups"`
 	Folders      []string      `json:"folders"`
@@ -58,7 +60,7 @@ type BrowsePage struct {
 	FolderExists bool          `json:"folderExists"`
 }
 
-func cleanTrack(t Track) Track { t.Lyrics = ""; t.Cover = ""; return t }
+func cleanTrack(t Track) Track { t.Artwork = trackArtwork(t); t.Lyrics = ""; t.Cover = ""; return t }
 func tagHas(text, name, separators string) bool {
 	for _, member := range members(text, separators) {
 		if strings.EqualFold(member, name) {
@@ -213,6 +215,12 @@ func makeGroup(id, name string, tracks []Track) BrowseGroup {
 		}
 	}
 	g.AlbumCount = len(albums)
+	for _, t := range tracks {
+		if art := trackArtwork(t); art != nil {
+			g.Artwork = art
+			break
+		}
+	}
 	if len(tracks) > 0 {
 		t := tracks[0]
 		g.Artist = t.AlbumArtist
@@ -225,6 +233,7 @@ func makeGroup(id, name string, tracks []Track) BrowseGroup {
 }
 func browseGroups(st State, tracks []Track, kind string, q BrowseQuery) []BrowseGroup {
 	groups := []BrowseGroup{}
+	albumArt, artistArt := catalogArtwork(st)
 	if kind == "playlists" {
 		for _, p := range st.Playlists {
 			if q.Search != "" && !strings.Contains(strings.ToLower(p.Name), strings.ToLower(q.Search)) {
@@ -285,6 +294,12 @@ func browseGroups(st State, tracks []Track, kind string, q BrowseQuery) []Browse
 		}
 		for id, items := range grouped {
 			group := makeGroup(id, names[id], items)
+			if kind == "albums" {
+				group.Artwork = albumArt[id]
+			}
+			if kind == "artists" {
+				group.Artwork = artistArt[nameKey(names[id])]
+			}
 			searchable := group.Name
 			if kind == "albums" {
 				searchable += " " + group.Artist
@@ -360,6 +375,15 @@ func buildBrowse(st State, q BrowseQuery) BrowsePage {
 		trackQuery.Search = ""
 	}
 	tracks, playlist := browseTracks(st, trackQuery)
+	if q.Detail != "" {
+		albums, artists := catalogArtwork(st)
+		if q.Section == "albums" {
+			out.Artwork = albums[q.Detail]
+		}
+		if q.Section == "artists" {
+			out.Artwork = artists[nameKey(q.Detail)]
+		}
+	}
 	if playlist != nil {
 		p := *playlist
 		p.Tracks = []string{}

@@ -1,4 +1,4 @@
--- Relational schema v2. Fresh databases only; no legacy migration.
+-- Relational schema v3. Fresh databases only; no legacy migration.
 
 CREATE TABLE settings (
   key TEXT PRIMARY KEY,
@@ -182,4 +182,18 @@ CREATE INDEX track_genres_genre ON track_genres(genre_id,track_id);
 
 CREATE INDEX playlist_items_track ON playlist_items(track_id);
 
-PRAGMA user_version=2;
+CREATE TABLE artworks (
+ id TEXT PRIMARY KEY,
+ path TEXT NOT NULL,
+ mime TEXT NOT NULL,
+ size INTEGER NOT NULL
+);
+CREATE TABLE artwork_sources (
+ id TEXT PRIMARY KEY,
+ path TEXT NOT NULL,
+ fingerprint TEXT NOT NULL,
+ artwork_id TEXT NOT NULL
+);
+CREATE INDEX tracks_artwork ON tracks(artwork_revision);
+CREATE INDEX tracks_album_order ON tracks(album_id,missing,disc,number,id);
+PRAGMA user_version=3;

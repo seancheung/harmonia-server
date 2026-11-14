@@ -26,7 +26,14 @@ type FileTimes struct {
 	ModifiedAt int64 `json:"modifiedAt"`
 	CreatedAt  int64 `json:"createdAt"`
 }
+type Artwork struct {
+	URL      string `json:"url"`
+	Revision string `json:"revision"`
+}
+
 type Track struct {
+	Artwork         *Artwork            `json:"artwork" db:"-"`
+	AlbumArtwork    *Artwork            `json:"albumArtwork" db:"-"`
 	ModifiedAt      int64               `json:"modifiedAt"`
 	CreatedAt       int64               `json:"createdAt"`
 	ID              string              `json:"id"`
@@ -102,13 +109,15 @@ type RuleSet struct {
 	Rules []Conversion `json:"rules"`
 }
 type State struct {
-	Sources       []Source        `json:"sources"`
-	Tracks        []Track         `json:"tracks"`
-	Playlists     []Playlist      `json:"playlists"`
-	RuleSets      []RuleSet       `json:"ruleSets"`
-	CacheLimit    int64           `json:"cacheLimit"`
-	TagSeparators string          `json:"tagSeparators"`
-	Sessions      map[string]bool `json:"sessions"`
+	ArtworkAssets  []ArtworkAsset  `json:"-"`
+	ArtworkSources []ArtworkSource `json:"-"`
+	Sources        []Source        `json:"sources"`
+	Tracks         []Track         `json:"tracks"`
+	Playlists      []Playlist      `json:"playlists"`
+	RuleSets       []RuleSet       `json:"ruleSets"`
+	CacheLimit     int64           `json:"cacheLimit"`
+	TagSeparators  string          `json:"tagSeparators"`
+	Sessions       map[string]bool `json:"sessions"`
 }
 
 func newID() string { b := make([]byte, 16); _, _ = rand.Read(b); return hex.EncodeToString(b) }

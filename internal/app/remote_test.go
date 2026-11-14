@@ -304,7 +304,7 @@ func TestRemoteRejectsCorruptIdentityWithoutOverwriting(t *testing.T) {
 	if e := os.WriteFile(path, bad, 0600); e != nil {
 		t.Fatal(e)
 	}
-	a, e := New(Config{DataDir: dir, FFmpeg: "ffmpeg", FFprobe: "ffprobe"})
+	a, e := New(Config{CacheDir: t.TempDir(), DataDir: dir, FFmpeg: "ffmpeg", FFprobe: "ffprobe"})
 	if e == nil {
 		a.Close()
 		t.Fatal("corrupt credentials accepted")

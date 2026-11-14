@@ -6,7 +6,7 @@ import (
 )
 
 func TestPlaybackSettingsWithoutAirPlay(t *testing.T) {
-	config := Config{DataDir: t.TempDir(), DisableAirPlay: true, FFmpeg: "missing", FFprobe: "missing"}
+	config := Config{CacheDir: t.TempDir(), DataDir: t.TempDir(), DisableAirPlay: true, FFmpeg: "missing", FFprobe: "missing"}
 	a, err := New(config)
 	if err != nil {
 		t.Fatal(err)

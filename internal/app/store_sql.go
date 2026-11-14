@@ -24,7 +24,7 @@ func columns(model any) []column {
 	for i := 0; i < typ.NumField(); i++ {
 		f := typ.Field(i)
 		tag := strings.Split(f.Tag.Get("json"), ",")[0]
-		if tag == "-" || tag == "" {
+		if tag == "-" || tag == "" || f.Tag.Get("db") == "-" {
 			continue
 		}
 		name := ""
@@ -140,6 +140,9 @@ func readModels[T any](db sqlReader, table, suffix string, params ...any) ([]T, 
 					f.Elem().SetFloat(float64(n))
 				}
 			}
+		}
+		if track, ok := any(&item).(*Track); ok {
+			track.Artwork = trackArtwork(*track)
 		}
 		out = append(out, item)
 	}
