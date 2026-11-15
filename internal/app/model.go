@@ -32,6 +32,8 @@ type Artwork struct {
 }
 
 type Track struct {
+	AlbumArtists    []BrowseArtist      `json:"albumArtists" db:"-"`
+	Artists         []BrowseArtist      `json:"artists" db:"-"`
 	Artwork         *Artwork            `json:"artwork" db:"-"`
 	AlbumArtwork    *Artwork            `json:"albumArtwork" db:"-"`
 	ModifiedAt      int64               `json:"modifiedAt"`

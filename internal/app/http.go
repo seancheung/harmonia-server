@@ -70,6 +70,7 @@ func New(c Config) (*App, error) {
 		return nil, e
 	}
 	a.scanner = &Scanner{store: s, ffprobe: c.FFprobe, ffmpeg: c.FFmpeg, artDir: art}
+	a.scanner.cleanWaveforms = a.cleanWaveforms
 	a.cache = NewCache(filepath.Join(c.CacheDir, "transcoding"), c.FFmpeg, s)
 	if !c.DisableAirPlay {
 		a.remote, e = NewRemote(a)
@@ -144,8 +145,9 @@ func (a *App) Handler() http.Handler {
 			return
 		}
 		tracks := a.store.Tracks(body.IDs)
+		separators := a.store.snapshot().TagSeparators
 		for i := range tracks {
-			tracks[i] = cleanTrack(tracks[i])
+			tracks[i] = cleanTrack(tracks[i], separators)
 		}
 		respond(w, 200, map[string]any{"items": tracks})
 	})

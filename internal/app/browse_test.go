@@ -26,6 +26,194 @@ func browseURL(path string, q BrowseQuery) string {
 	data, _ := json.Marshal(q)
 	return path + "?query=" + url.QueryEscape(string(data))
 }
+func TestAlbumGenresIncludeAllTracks(t *testing.T) {
+	st := State{TagSeparators: ";/", Tracks: []Track{
+		{ID: "1", AlbumID: "album", Title: "First", Genre: "Rock; Pop", Disc: 1},
+		{ID: "2", AlbumID: "album", Title: "Second", Genre: "rock/Jazz", Disc: 2},
+		{ID: "3", AlbumID: "album", Genre: "  "},
+		{ID: "4", AlbumID: "other", Genre: "Classical"},
+		{ID: "5", AlbumID: "album", Genre: "Blues", Missing: true},
+	}}
+	for _, q := range []BrowseQuery{
+		{Section: "albums", Detail: "album", PageSize: 1},
+		{Section: "albums", Detail: "album", PageSize: 1, Page: 2},
+		{Section: "albums", Detail: "album", Disc: 1, Search: "First"},
+	} {
+		page := buildBrowse(st, q)
+		if len(page.Genres) != 3 {
+			t.Fatalf("genres for %+v: %+v", q, page.Genres)
+		}
+		for i, name := range []string{"Jazz", "Pop", "Rock"} {
+			if page.Genres[i] != (BrowseGenre{ID: entityID("genre", nameKey(name)), Name: name}) {
+				t.Fatalf("unexpected genre: %+v", page.Genres[i])
+			}
+		}
+	}
+	genre := buildBrowse(st, BrowseQuery{Section: "genres", Detail: entityID("genre", "rock")})
+	if genre.Total != 2 {
+		t.Fatalf("genre link should include both matching tracks, got %d", genre.Total)
+	}
+}
+func TestGenreBrowseUsesDatabaseIDs(t *testing.T) {
+	a := testApp(t)
+	if err := a.store.Update(func(st *State) error {
+		st.Sources = []Source{{ID: "source", Name: "Music"}}
+		st.Tracks = []Track{
+			{ID: "one", SourceID: "source", Album: "Album", Artist: "Artist", Title: "One", Genre: "Alternative Rock;流行"},
+			{ID: "two", SourceID: "source", Album: "Album", Artist: "Artist", Title: "Two", Genre: "alternative rock"},
+			{ID: "three", SourceID: "source", Album: "Other", Artist: "Artist"},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := a.store.db.QueryRow("SELECT id FROM genres WHERE name_key=?", "alternative rock").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	read := func(q BrowseQuery) BrowsePage {
+		t.Helper()
+		res := request(t, a, "GET", browseURL("/api/browse", q), nil)
+		var page BrowsePage
+		if err := json.Unmarshal(res.Body.Bytes(), &page); err != nil || res.Code != 200 {
+			t.Fatalf("browse: %s (%v)", res.Body.String(), err)
+		}
+		return page
+	}
+	groups := read(BrowseQuery{Section: "genres"}).Groups
+	found := false
+	for _, group := range groups {
+		if group.ID == "__unknown__" {
+			continue
+		}
+		var databaseID string
+		if err := a.store.db.QueryRow("SELECT id FROM genres WHERE name_key=?", nameKey(group.Name)).Scan(&databaseID); err != nil || group.ID != databaseID {
+			t.Fatalf("group ID differs from database: %+v, %v", group, err)
+		}
+		if group.ID == id {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("genre missing from list")
+	}
+	for _, q := range []BrowseQuery{
+		{Section: "genres", Detail: id, PageSize: 1},
+		{Section: "genres", Detail: id, Albums: true},
+		{Section: "genres", Detail: id, Search: "no match"},
+	} {
+		page := read(q)
+		if page.Heading != "Alternative Rock" {
+			t.Fatalf("heading: %q", page.Heading)
+		}
+		if q.Albums && len(page.Groups) != 1 {
+			t.Fatal("genre album view failed")
+		}
+		if q.PageSize == 1 && (page.Total != 2 || len(page.Items) != 1) {
+			t.Fatal("genre pagination failed")
+		}
+	}
+	albumID := a.store.Read().Tracks[0].AlbumID
+	album := read(BrowseQuery{Section: "albums", Detail: albumID})
+	if len(album.Genres) != 2 || album.Genres[0].ID != id {
+		t.Fatalf("album genres: %+v", album.Genres)
+	}
+	res := request(t, a, "GET", browseURL("/api/queue/query", BrowseQuery{Section: "genres", Detail: id}), nil)
+	var queue struct {
+		IDs []string `json:"ids"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &queue); err != nil || len(queue.IDs) != 2 {
+		t.Fatalf("genre queue: %s", res.Body.String())
+	}
+	for _, name := range []string{"Alternative Rock", "alternative rock"} {
+		if read(BrowseQuery{Section: "genres", Detail: name}).Total != 0 {
+			t.Fatal("legacy genre name matched")
+		}
+	}
+	if read(BrowseQuery{Section: "genres", Detail: "__unknown__"}).Total != 1 {
+		t.Fatal("untagged genre group failed")
+	}
+}
+func TestArtistBrowseUsesDatabaseIDs(t *testing.T) {
+	a := testApp(t)
+	if err := a.store.Update(func(st *State) error {
+		st.TagSeparators = "/"
+		st.Sources = []Source{{ID: "s", Name: "Music"}}
+		st.Tracks = []Track{
+			{ID: "one", SourceID: "s", Title: "One", Album: "Album", Artist: "The Band/张三", AlbumArtist: "Album Artist", PlayCount: 1},
+			{ID: "two", SourceID: "s", Title: "Two", Album: "Album", Artist: "the band", AlbumArtist: "Album Artist"},
+			{ID: "three", SourceID: "s", Title: "Three"},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st := a.store.Read()
+	var id string
+	if err := a.store.db.QueryRow("SELECT id FROM artists WHERE name_key=?", "the band").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range buildBrowse(st, BrowseQuery{Section: "artists"}).Groups {
+		if group.ID == "__unknown__" {
+			continue
+		}
+		var dbID string
+		if err := a.store.db.QueryRow("SELECT id FROM artists WHERE name_key=?", nameKey(group.Name)).Scan(&dbID); err != nil || group.ID != dbID {
+			t.Fatalf("artist ID: %+v (%v)", group, err)
+		}
+	}
+	for _, q := range []BrowseQuery{
+		{Section: "artists", Detail: id, PageSize: 1},
+		{Section: "artists", Detail: id, Albums: true},
+		{Section: "artists", Detail: id, Search: "no match"},
+	} {
+		page := buildBrowse(st, q)
+		if page.Heading != "The Band" {
+			t.Fatalf("heading: %q", page.Heading)
+		}
+		if q.Albums && len(page.Groups) != 1 {
+			t.Fatal("artist albums missing")
+		}
+		if q.PageSize == 1 && (page.Total != 2 || len(page.Items) != 1) {
+			t.Fatal("artist pagination failed")
+		}
+	}
+	for _, name := range []string{"The Band", "the band"} {
+		if buildBrowse(st, BrowseQuery{Section: "artists", Detail: name}).Total != 0 {
+			t.Fatal("legacy name matched")
+		}
+	}
+	albumArtistID := entityID("artist", "album artist")
+	if buildBrowse(st, BrowseQuery{Section: "artists", Detail: albumArtistID}).Total != 2 {
+		t.Fatal("album artist not matched")
+	}
+	album := buildBrowse(st, BrowseQuery{Section: "albums", Detail: st.Tracks[0].AlbumID})
+	if len(album.Artists) != 1 || album.Artists[0].ID != albumArtistID {
+		t.Fatalf("album artists: %+v", album.Artists)
+	}
+	res := request(t, a, "POST", "/api/tracks/resolve", map[string]any{"ids": []string{"one"}})
+	var resolved struct {
+		Items []Track `json:"items"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &resolved); err != nil || len(resolved.Items) != 1 || len(resolved.Items[0].Artists) != 2 || resolved.Items[0].Artists[0].ID != id {
+		t.Fatalf("resolved artists: %s", res.Body.String())
+	}
+	queue := request(t, a, "GET", browseURL("/api/queue/query", BrowseQuery{Section: "artists", Detail: id}), nil)
+	if len(resolved.Items[0].AlbumArtists) != 1 || resolved.Items[0].AlbumArtists[0].ID != albumArtistID {
+		t.Fatalf("resolved album artist IDs: %+v", resolved.Items[0].AlbumArtists)
+	}
+	var ids struct {
+		IDs []string `json:"ids"`
+	}
+	if err := json.Unmarshal(queue.Body.Bytes(), &ids); err != nil || len(ids.IDs) != 2 {
+		t.Fatalf("artist queue: %s", queue.Body.String())
+	}
+	for _, group := range buildBrowse(st, BrowseQuery{Section: "artists", Preset: "topArtists"}).Groups {
+		if group.ID != id && group.ID != entityID("artist", "张三") {
+			t.Fatalf("home artist: %+v", group)
+		}
+	}
+}
 func TestBrowsePagesAndQueueLimit(t *testing.T) {
 	a := seedBrowse(t)
 	first := request(t, a, "GET", browseURL("/api/browse", BrowseQuery{Section: "tracks", Page: 1, PageSize: 25}), nil)

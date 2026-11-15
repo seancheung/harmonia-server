@@ -115,8 +115,22 @@ func TestArtworkBrowserCache(t *testing.T) {
 	}
 }
 
+func TestDiscDirectoryNames(t *testing.T) {
+	// Test control-character whitespace without creating invalid Windows paths.
+	for _, name := range []string{"CD1", "cd 2", "Cd  03", "Cd\t03"} {
+		if !discDirectory.MatchString(name) {
+			t.Errorf("disc directory not recognized: %q", name)
+		}
+	}
+	for _, name := range []string{"CD", "CD one", "other", "CD1 bonus"} {
+		if discDirectory.MatchString(name) {
+			t.Errorf("non-disc directory recognized: %q", name)
+		}
+	}
+}
+
 func TestArtworkDiscDirectoriesAndFirstTrack(t *testing.T) {
-	for _, dir := range []string{"CD1", "cd 2", "Cd\t03"} {
+	for _, dir := range []string{"CD1", "cd 2", "Cd  03"} {
 		t.Run(dir, func(t *testing.T) {
 			a := testApp(t)
 			root := t.TempDir()
@@ -245,6 +259,10 @@ func TestArtistArtworkIsIndependentOfFilteredTrackOrder(t *testing.T) {
 		if len(groups) != 1 || groups[0].Artwork == nil || groups[0].Artwork.Revision != "a-cover" {
 			t.Fatal("artist artwork depends on filtered list")
 		}
+	}
+	detail := buildBrowse(st, BrowseQuery{Section: "artists", Detail: entityID("artist", "artist"), Search: "no match"})
+	if detail.Artwork == nil || detail.Artwork.Revision != "a-cover" || detail.Heading != "Artist" {
+		t.Fatal("artist ID detail lost artwork or display name under filtering")
 	}
 	st.Tracks[1].ArtworkRevision = ""
 	groups := browseGroups(st, st.Tracks, "artists", BrowseQuery{})

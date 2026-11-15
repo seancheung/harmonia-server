@@ -3,23 +3,140 @@ package app
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 )
 
 const waveformPoints = 512
+const waveformVersion byte = 1
 
-type waveformData struct {
-	Revision string `json:"revision"`
-	Peaks    []int  `json:"peaks"`
+var waveformName = regexp.MustCompile("^[0-9a-f]{64}$")
+
+func waveformFilename(id, revision string) string { return id + revision }
+
+func validWaveform(data []byte) bool {
+	if len(data) != 1+waveformPoints*2 || data[0] != waveformVersion {
+		return false
+	}
+	for i := 1; i < len(data); i += 2 {
+		if binary.LittleEndian.Uint16(data[i:]) > 1000 {
+			return false
+		}
+	}
+	return true
+}
+
+// Enumerate bounded batches and query only IDs represented by cache files.
+func (a *App) cleanWaveforms(ctx context.Context) {
+	if ctx.Err() != nil || len(a.scanner.Status().Errors) != 0 {
+		return
+	}
+	var failed bool
+	if err := a.store.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sources WHERE active=1 AND error <> '')").Scan(&failed); err != nil {
+		if ctx.Err() == nil {
+			a.scanner.problem(err)
+		}
+		return
+	}
+	if failed {
+		return
+	}
+	dir := filepath.Join(a.config.CacheDir, "waveforms")
+	handle, err := os.Open(dir)
+	if os.IsNotExist(err) {
+		return
+	}
+	if err != nil {
+		a.scanner.problem(err)
+		return
+	}
+	defer handle.Close()
+	for {
+		files, err := handle.ReadDir(200)
+		if err != nil && err != io.EOF {
+			a.scanner.problem(err)
+			return
+		}
+		if len(files) == 0 {
+			return
+		}
+		// Serialize each batch with generation, including temporary file cleanup.
+		select {
+		case a.waveformSlot <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		cleanErr := a.cleanWaveformBatch(ctx, dir, files)
+		<-a.waveformSlot
+		if cleanErr != nil {
+			if ctx.Err() == nil {
+				a.scanner.problem(cleanErr)
+			}
+			return
+		}
+		if ctx.Err() != nil || len(a.scanner.Status().Errors) != 0 {
+			return
+		}
+	}
+}
+
+func (a *App) cleanWaveformBatch(ctx context.Context, dir string, files []os.DirEntry) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(a.scanner.Status().Errors) != 0 {
+		return nil
+	}
+	ids := []any{}
+	for _, file := range files {
+		if !file.IsDir() && waveformName.MatchString(file.Name()) {
+			ids = append(ids, file.Name()[:32])
+		}
+	}
+	valid := map[string]bool{}
+	if len(ids) > 0 {
+		rows, err := a.store.db.QueryContext(ctx, "SELECT id, revision FROM tracks WHERE missing=0 AND duration>0 AND id IN ("+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+")", ids...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id, revision string
+			if err := rows.Scan(&id, &revision); err != nil {
+				rows.Close()
+				return err
+			}
+			valid[waveformFilename(id, revision)] = true
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+	}
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if len(a.scanner.Status().Errors) != 0 {
+			return nil
+		}
+		if file.IsDir() || valid[file.Name()] {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, file.Name())); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 // Reduce PCM incrementally so generating a waveform never retains decoded audio.
@@ -69,18 +186,17 @@ func (a *App) waveform(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	revision := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("v1:%s:%s:%d:%d:%f", path, t.Revision, info.Size(), info.ModTime().UnixNano(), t.Duration))))
-	cachePath := filepath.Join(a.config.CacheDir, "waveforms", fmt.Sprintf("%x.json", sha256.Sum256([]byte(t.ID))))
+	revision := t.Revision
+	cachePath := filepath.Join(a.config.CacheDir, "waveforms", waveformFilename(t.ID, revision))
 	serve := func(data []byte) {
-		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Cache-Control", "private, no-cache")
-		w.Header().Set("ETag", fmt.Sprintf("%q", revision))
-		http.ServeContent(w, r, "waveform.json", info.ModTime(), bytes.NewReader(data))
+		w.Header().Set("ETag", fmt.Sprintf("\"waveform-%d-%s\"", waveformVersion, revision))
+		http.ServeContent(w, r, "waveform", info.ModTime(), bytes.NewReader(data))
 	}
 	cached := func() bool {
 		data, e := os.ReadFile(cachePath)
-		var value waveformData
-		if e == nil && json.Unmarshal(data, &value) == nil && value.Revision == revision && len(value.Peaks) == waveformPoints {
+		if e == nil && validWaveform(data) {
 			serve(data)
 			return true
 		}
@@ -118,8 +234,11 @@ func (a *App) waveform(w http.ResponseWriter, r *http.Request) {
 			peaks[i] = int(math.Sqrt(float64(v)/float64(maximum)) * 1000)
 		}
 	}
-	data, _ := json.Marshal(waveformData{Revision: revision, Peaks: peaks})
-	// A single replaceable entry per track prevents stale revisions accumulating.
+	data := make([]byte, 1+waveformPoints*2)
+	data[0] = waveformVersion
+	for i, peak := range peaks {
+		binary.LittleEndian.PutUint16(data[1+i*2:], uint16(peak))
+	}
 	if os.MkdirAll(filepath.Dir(cachePath), 0755) == nil {
 		if os.WriteFile(cachePath+".tmp", data, 0644) == nil {
 			_ = os.Rename(cachePath+".tmp", cachePath)

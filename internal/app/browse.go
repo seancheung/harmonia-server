@@ -26,48 +26,68 @@ type BrowseQuery struct {
 }
 
 type BrowseGroup struct {
-	Artwork    *Artwork `json:"artwork"`
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	Artist     string   `json:"artist"`
-	Year       int      `json:"year"`
-	Count      int      `json:"count"`
-	AlbumCount int      `json:"albumCount"`
-	PlayCount  int      `json:"playCount"`
-	AddedAt    int64    `json:"addedAt"`
-	ModifiedAt int64    `json:"modifiedAt"`
-	CreatedAt  int64    `json:"createdAt"`
-	Smart      bool     `json:"smart"`
-	Tracks     []Track  `json:"tracks"`
+	Artwork    *Artwork       `json:"artwork"`
+	ID         string         `json:"id"`
+	Name       string         `json:"name"`
+	Artist     string         `json:"artist"`
+	Artists    []BrowseArtist `json:"artists"`
+	Year       int            `json:"year"`
+	Count      int            `json:"count"`
+	AlbumCount int            `json:"albumCount"`
+	PlayCount  int            `json:"playCount"`
+	AddedAt    int64          `json:"addedAt"`
+	ModifiedAt int64          `json:"modifiedAt"`
+	CreatedAt  int64          `json:"createdAt"`
+	Smart      bool           `json:"smart"`
+	Tracks     []Track        `json:"tracks"`
+}
+
+type BrowseArtist struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func artistRefs(text, separators string) []BrowseArtist {
+	refs := []BrowseArtist{}
+	for _, name := range members(text, separators) {
+		refs = append(refs, BrowseArtist{ID: entityID("artist", nameKey(name)), Name: name})
+	}
+	return refs
+}
+
+type BrowseGenre struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type BrowsePage struct {
-	Artwork      *Artwork      `json:"artwork"`
-	Items        []Track       `json:"items"`
-	Groups       []BrowseGroup `json:"groups"`
-	Folders      []string      `json:"folders"`
-	Total        int           `json:"total"`
-	TrackCount   int           `json:"trackCount"`
-	LibraryCount int           `json:"libraryCount"`
-	Page         int           `json:"page"`
-	PageSize     int           `json:"pageSize"`
-	Heading      string        `json:"heading"`
-	Artist       string        `json:"artist"`
-	Year         int           `json:"year"`
-	Cover        *Track        `json:"cover,omitempty"`
-	Discs        []int         `json:"discs"`
-	Playlist     *Playlist     `json:"playlist,omitempty"`
-	FolderExists bool          `json:"folderExists"`
+	Artwork      *Artwork       `json:"artwork"`
+	Items        []Track        `json:"items"`
+	Groups       []BrowseGroup  `json:"groups"`
+	Folders      []string       `json:"folders"`
+	Total        int            `json:"total"`
+	TrackCount   int            `json:"trackCount"`
+	LibraryCount int            `json:"libraryCount"`
+	Page         int            `json:"page"`
+	PageSize     int            `json:"pageSize"`
+	Heading      string         `json:"heading"`
+	Artist       string         `json:"artist"`
+	Artists      []BrowseArtist `json:"artists"`
+	Year         int            `json:"year"`
+	Genres       []BrowseGenre  `json:"genres,omitempty"`
+	Cover        *Track         `json:"cover,omitempty"`
+	Discs        []int          `json:"discs"`
+	Playlist     *Playlist      `json:"playlist,omitempty"`
+	FolderExists bool           `json:"folderExists"`
 }
 
-func cleanTrack(t Track) Track { t.Artwork = trackArtwork(t); t.Lyrics = ""; t.Cover = ""; return t }
-func tagHas(text, name, separators string) bool {
-	for _, member := range members(text, separators) {
-		if strings.EqualFold(member, name) {
-			return true
-		}
-	}
-	return false
+func cleanTrack(t Track, separators string) Track {
+	t.Artists = artistRefs(t.Artist, separators)
+	t.AlbumArtists = artistRefs(t.AlbumArtist, separators)
+	t.Artwork = trackArtwork(t)
+	t.Lyrics = ""
+	t.Cover = ""
+	return t
 }
 func browseTracks(st State, q BrowseQuery) ([]Track, *Playlist) {
 	var playlist *Playlist
@@ -119,7 +139,13 @@ func browseTracks(st State, q BrowseQuery) ([]Track, *Playlist) {
 					continue
 				}
 			case "artists":
-				match := tagHas(t.Artist, q.Detail, st.TagSeparators) || tagHas(t.AlbumArtist, q.Detail, st.TagSeparators)
+				match := false
+				for _, artist := range artistRefs(t.Artist+";"+t.AlbumArtist, st.TagSeparators) {
+					if artist.ID == q.Detail {
+						match = true
+						break
+					}
+				}
 				if q.Detail == "__unknown__" {
 					match = strings.TrimSpace(t.Artist+t.AlbumArtist) == ""
 				}
@@ -127,11 +153,15 @@ func browseTracks(st State, q BrowseQuery) ([]Track, *Playlist) {
 					continue
 				}
 			case "genres":
-				if q.Detail == "__unknown__" {
-					if strings.TrimSpace(t.Genre) != "" {
-						continue
+				genreNames := members(t.Genre, st.TagSeparators)
+				match := q.Detail == "__unknown__" && len(genreNames) == 0
+				for _, name := range genreNames {
+					if entityID("genre", nameKey(name)) == q.Detail {
+						match = true
+						break
 					}
-				} else if !tagHas(t.Genre, q.Detail, st.TagSeparators) {
+				}
+				if !match {
 					continue
 				}
 			case "folders":
@@ -201,7 +231,7 @@ func browseTracks(st State, q BrowseQuery) ([]Track, *Playlist) {
 	}
 	return result, playlist
 }
-func makeGroup(id, name string, tracks []Track) BrowseGroup {
+func makeGroup(id, name string, tracks []Track, separators string) BrowseGroup {
 	g := BrowseGroup{ID: id, Name: name, Tracks: []Track{}, Count: len(tracks)}
 	albums := map[string]bool{}
 	for _, t := range tracks {
@@ -211,7 +241,7 @@ func makeGroup(id, name string, tracks []Track) BrowseGroup {
 			g.AddedAt = t.AddedAt
 		}
 		if len(g.Tracks) < 4 {
-			g.Tracks = append(g.Tracks, cleanTrack(t))
+			g.Tracks = append(g.Tracks, cleanTrack(t, separators))
 		}
 	}
 	g.AlbumCount = len(albums)
@@ -227,6 +257,7 @@ func makeGroup(id, name string, tracks []Track) BrowseGroup {
 		if g.Artist == "" {
 			g.Artist = t.Artist
 		}
+		g.Artists = artistRefs(g.Artist, separators)
 		g.Year = t.Year
 	}
 	return g
@@ -240,7 +271,7 @@ func browseGroups(st State, tracks []Track, kind string, q BrowseQuery) []Browse
 				continue
 			}
 			items, _ := browseTracks(st, BrowseQuery{Section: "playlists", Detail: p.ID})
-			g := makeGroup(p.ID, p.Name, items)
+			g := makeGroup(p.ID, p.Name, items, st.TagSeparators)
 			g.Smart = p.Smart
 			groups = append(groups, g)
 		}
@@ -250,7 +281,7 @@ func browseGroups(st State, tracks []Track, kind string, q BrowseQuery) []Browse
 				continue
 			}
 			items, _ := browseTracks(st, BrowseQuery{Section: "folders", Detail: source.ID + "|", Recursive: true})
-			g := makeGroup(source.ID+"|", source.Name, items)
+			g := makeGroup(source.ID+"|", source.Name, items, st.TagSeparators)
 			g.ModifiedAt = source.FolderTimes[""].ModifiedAt
 			g.CreatedAt = source.FolderTimes[""].CreatedAt
 			groups = append(groups, g)
@@ -274,7 +305,8 @@ func browseGroups(st State, tracks []Track, kind string, q BrowseQuery) []Browse
 			case "genres":
 				keys = members(t.Genre, st.TagSeparators)
 			}
-			if len(keys) == 0 && kind != "albums" {
+			untagged := len(keys) == 0
+			if untagged && kind != "albums" {
 				keys = []string{"__unknown__"}
 			}
 			seen := map[string]bool{}
@@ -282,6 +314,9 @@ func browseGroups(st State, tracks []Track, kind string, q BrowseQuery) []Browse
 				key := name
 				if kind != "albums" {
 					key = strings.ToLower(name)
+					if (kind == "genres" || kind == "artists") && !untagged {
+						key = entityID(strings.TrimSuffix(kind, "s"), nameKey(name))
+					}
 					if _, ok := names[key]; !ok {
 						names[key] = name
 					}
@@ -293,7 +328,7 @@ func browseGroups(st State, tracks []Track, kind string, q BrowseQuery) []Browse
 			}
 		}
 		for id, items := range grouped {
-			group := makeGroup(id, names[id], items)
+			group := makeGroup(id, names[id], items, st.TagSeparators)
 			if kind == "albums" {
 				group.Artwork = albumArt[id]
 			}
@@ -375,13 +410,39 @@ func buildBrowse(st State, q BrowseQuery) BrowsePage {
 		trackQuery.Search = ""
 	}
 	tracks, playlist := browseTracks(st, trackQuery)
+	if q.Section == "albums" && q.Detail != "" {
+		genres := map[string]string{}
+		for _, track := range st.Tracks {
+			if track.Missing || track.AlbumID != q.Detail {
+				continue
+			}
+			for _, genre := range members(track.Genre, st.TagSeparators) {
+				key := entityID("genre", nameKey(genre))
+				if existing, ok := genres[key]; !ok || genre < existing {
+					genres[key] = genre
+				}
+			}
+		}
+		for id, genre := range genres {
+			out.Genres = append(out.Genres, BrowseGenre{ID: id, Name: genre})
+		}
+		sort.Slice(out.Genres, func(i, j int) bool {
+			return nameKey(out.Genres[i].Name) < nameKey(out.Genres[j].Name)
+		})
+	}
 	if q.Detail != "" {
 		albums, artists := catalogArtwork(st)
 		if q.Section == "albums" {
 			out.Artwork = albums[q.Detail]
 		}
 		if q.Section == "artists" {
-			out.Artwork = artists[nameKey(q.Detail)]
+			for _, track := range st.Tracks {
+				for _, artist := range artistRefs(track.Artist+";"+track.AlbumArtist, st.TagSeparators) {
+					if artist.ID == q.Detail {
+						out.Artwork = artists[nameKey(artist.Name)]
+					}
+				}
+			}
 		}
 	}
 	if playlist != nil {
@@ -393,26 +454,47 @@ func buildBrowse(st State, q BrowseQuery) BrowsePage {
 	if q.Detail != "" && q.Section != "playlists" {
 		out.Heading = q.Detail
 	}
-	if (q.Section == "artists" || q.Section == "genres") && q.Detail != "" && len(tracks) > 0 {
-		text := tracks[0].Artist + ";" + tracks[0].AlbumArtist
-		if q.Section == "genres" {
-			text = tracks[0].Genre
+	if q.Section == "genres" && q.Detail != "" {
+		out.Heading = ""
+		if q.Detail == "__unknown__" {
+			out.Heading = "__unknown__"
 		}
-		for _, name := range members(text, st.TagSeparators) {
-			if strings.EqualFold(name, q.Detail) {
-				out.Heading = name
-				break
+		for _, track := range st.Tracks {
+			if track.Missing {
+				continue
+			}
+			for _, name := range members(track.Genre, st.TagSeparators) {
+				if entityID("genre", nameKey(name)) == q.Detail && (out.Heading == "" || name < out.Heading) {
+					out.Heading = name
+				}
+			}
+		}
+	}
+	if q.Section == "artists" && q.Detail != "" {
+		out.Heading = ""
+		if q.Detail == "__unknown__" {
+			out.Heading = "__unknown__"
+		}
+		for _, track := range st.Tracks {
+			if track.Missing {
+				continue
+			}
+			for _, artist := range artistRefs(track.Artist+";"+track.AlbumArtist, st.TagSeparators) {
+				if artist.ID == q.Detail && (out.Heading == "" || artist.Name < out.Heading) {
+					out.Heading = artist.Name
+				}
 			}
 		}
 	}
 	if q.Section == "albums" && q.Detail != "" && len(tracks) > 0 {
-		first := cleanTrack(tracks[0])
+		first := cleanTrack(tracks[0], st.TagSeparators)
 		out.Cover = &first
 		out.Heading = first.Album
 		out.Artist = first.AlbumArtist
 		if out.Artist == "" {
 			out.Artist = first.Artist
 		}
+		out.Artists = artistRefs(out.Artist, st.TagSeparators)
 		out.Year = first.Year
 		discs := map[int]bool{}
 		for _, t := range tracks {
@@ -522,7 +604,7 @@ func buildBrowse(st State, q BrowseQuery) BrowsePage {
 			if i < len(folders) {
 				out.Folders = append(out.Folders, folders[i])
 			} else {
-				out.Items = append(out.Items, cleanTrack(tracks[i-len(folders)]))
+				out.Items = append(out.Items, cleanTrack(tracks[i-len(folders)], st.TagSeparators))
 			}
 		}
 	}
@@ -584,7 +666,7 @@ func homeData(st State) any {
 	})
 	unheard = unheard[:min(8, len(unheard))]
 	for i := range unheard {
-		unheard[i] = cleanTrack(unheard[i])
+		unheard[i] = cleanTrack(unheard[i], st.TagSeparators)
 	}
 	artists := buildBrowse(st, BrowseQuery{Section: "artists", Preset: "topArtists", PageSize: 8})
 	return map[string]any{"recent": recent.Items, "frequent": frequent.Items, "unheard": unheard, "artists": artists.Groups, "total": recent.LibraryCount}

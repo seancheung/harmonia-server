@@ -30,14 +30,15 @@ type ScanStatus struct {
 	FinishedAt int64    `json:"finishedAt"`
 }
 type Scanner struct {
-	mu      sync.Mutex
-	status  ScanStatus
-	store   *Store
-	ffprobe string
-	ffmpeg  string
-	artDir  string
-	wg      sync.WaitGroup
-	cancel  context.CancelFunc
+	cleanWaveforms func(context.Context)
+	mu             sync.Mutex
+	status         ScanStatus
+	store          *Store
+	ffprobe        string
+	ffmpeg         string
+	artDir         string
+	wg             sync.WaitGroup
+	cancel         context.CancelFunc
 }
 
 func globMatch(pattern, p string) bool {
@@ -323,6 +324,9 @@ func (s *Scanner) run(ctx context.Context, force bool) {
 		}
 	}
 	s.refreshCovers(ctx)
+	if s.cleanWaveforms != nil {
+		s.cleanWaveforms(ctx)
+	}
 }
 
 type probeResult struct {
