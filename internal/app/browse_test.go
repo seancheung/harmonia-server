@@ -434,3 +434,58 @@ func TestAutomaticQueueWindow(t *testing.T) {
 		t.Fatal("missing selection accepted")
 	}
 }
+
+func TestRecentlyAddedAlbumsUseLatestTrackWithoutChangingFirstAdded(t *testing.T) {
+	st := State{Tracks: []Track{
+		{ID: "old", AlbumID: "old-album", Album: "Old", AddedAt: 10},
+		{ID: "new", AlbumID: "new-album", Album: "New", AddedAt: 20},
+		{ID: "supplement", AlbumID: "old-album", Album: "Old", AddedAt: 30},
+		{ID: "missing", AlbumID: "new-album", Album: "New", AddedAt: 40, Missing: true},
+	}}
+	for _, q := range []BrowseQuery{
+		{Section: "albums", Sort: "lastAddedAt", Desc: true, PageSize: 8},
+		{Section: "albums", Preset: "recentlyAdded", PageSize: 8},
+	} {
+		page := buildBrowse(st, q)
+		if len(page.Groups) != 2 || page.Groups[0].ID != "old-album" {
+			t.Fatalf("unexpected album order: %+v", page.Groups)
+		}
+		if page.Groups[0].AddedAt != 10 || page.Groups[0].LastAddedAt != 30 {
+			t.Fatalf("unexpected timestamps: %+v", page.Groups[0])
+		}
+	}
+	page := buildBrowse(st, BrowseQuery{Section: "albums", Sort: "addedAt", Desc: true})
+	if page.Groups[0].ID != "new-album" {
+		t.Fatalf("first-added order changed: %+v", page.Groups)
+	}
+}
+
+func TestRecentlyPlayedAlbumsGroupBeforePagination(t *testing.T) {
+	st := State{}
+	for i := 0; i < 20; i++ {
+		st.Tracks = append(st.Tracks, Track{ID: fmt.Sprintf("repeat-%d", i), AlbumID: "repeat", Album: "Repeated", LastPlayed: int64(100 + i)})
+	}
+	for i := 1; i <= 9; i++ {
+		st.Tracks = append(st.Tracks, Track{ID: fmt.Sprintf("track-%d", i), AlbumID: fmt.Sprintf("album-%d", i), Album: fmt.Sprintf("Album %d", i), LastPlayed: int64(i)})
+	}
+	st.Tracks = append(st.Tracks,
+		Track{ID: "unplayed", AlbumID: "unplayed", Album: "Unplayed"},
+		Track{ID: "unplayed-same-album", AlbumID: "repeat", Album: "Repeated"},
+		Track{ID: "missing", AlbumID: "missing", Album: "Missing", LastPlayed: 200, Missing: true})
+	page := buildBrowse(st, BrowseQuery{Section: "albums", Preset: "recentlyPlayed", PageSize: 8})
+	if len(page.Groups) != 8 || page.Total != 11 {
+		t.Fatalf("expected 8 of 11 played albums: %+v", page)
+	}
+	if page.Groups[0].ID != "missing" || page.Groups[1].ID != "repeat" || page.Groups[1].LastPlayed != 119 || page.Groups[1].Count != 21 {
+		t.Fatalf("incorrect aggregation: %+v", page.Groups)
+	}
+	for i, group := range page.Groups[2:] {
+		if group.ID != fmt.Sprintf("album-%d", 9-i) {
+			t.Fatalf("incorrect order: %+v", page.Groups)
+		}
+	}
+	second := buildBrowse(st, BrowseQuery{Section: "albums", Preset: "recentlyPlayed", PageSize: 8, Page: 2})
+	if len(second.Groups) != 3 {
+		t.Fatalf("incorrect second page: %+v", second)
+	}
+}

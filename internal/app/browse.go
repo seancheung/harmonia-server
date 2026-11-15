@@ -26,20 +26,22 @@ type BrowseQuery struct {
 }
 
 type BrowseGroup struct {
-	Artwork    *Artwork       `json:"artwork"`
-	ID         string         `json:"id"`
-	Name       string         `json:"name"`
-	Artist     string         `json:"artist"`
-	Artists    []BrowseArtist `json:"artists"`
-	Year       int            `json:"year"`
-	Count      int            `json:"count"`
-	AlbumCount int            `json:"albumCount"`
-	PlayCount  int            `json:"playCount"`
-	AddedAt    int64          `json:"addedAt"`
-	ModifiedAt int64          `json:"modifiedAt"`
-	CreatedAt  int64          `json:"createdAt"`
-	Smart      bool           `json:"smart"`
-	Tracks     []Track        `json:"tracks"`
+	Artwork     *Artwork       `json:"artwork"`
+	ID          string         `json:"id"`
+	Name        string         `json:"name"`
+	Artist      string         `json:"artist"`
+	Artists     []BrowseArtist `json:"artists"`
+	Year        int            `json:"year"`
+	Count       int            `json:"count"`
+	AlbumCount  int            `json:"albumCount"`
+	PlayCount   int            `json:"playCount"`
+	AddedAt     int64          `json:"addedAt"`
+	LastAddedAt int64          `json:"lastAddedAt"`
+	LastPlayed  int64          `json:"lastPlayed"`
+	ModifiedAt  int64          `json:"modifiedAt"`
+	CreatedAt   int64          `json:"createdAt"`
+	Smart       bool           `json:"smart"`
+	Tracks      []Track        `json:"tracks"`
 }
 
 type BrowseArtist struct {
@@ -117,7 +119,7 @@ func browseTracks(st State, q BrowseQuery) ([]Track, *Playlist) {
 	}
 	result := []Track{}
 	for _, t := range candidates {
-		if t.Missing && !(playlist != nil && !playlist.Smart) && q.Section != "recent" {
+		if t.Missing && !(playlist != nil && !playlist.Smart) && q.Section != "recent" && !(q.Section == "albums" && q.Preset == "recentlyPlayed") {
 			continue
 		}
 		if q.Section == "favorites" && !t.Favorite {
@@ -237,6 +239,8 @@ func makeGroup(id, name string, tracks []Track, separators string) BrowseGroup {
 	for _, t := range tracks {
 		albums[t.AlbumID] = true
 		g.PlayCount += t.PlayCount
+		g.LastAddedAt = max(g.LastAddedAt, t.AddedAt)
+		g.LastPlayed = max(g.LastPlayed, t.LastPlayed)
 		if g.AddedAt == 0 || t.AddedAt < g.AddedAt {
 			g.AddedAt = t.AddedAt
 		}
@@ -342,10 +346,21 @@ func browseGroups(st State, tracks []Track, kind string, q BrowseQuery) []Browse
 			if q.Search != "" && !strings.Contains(strings.ToLower(searchable), strings.ToLower(q.Search)) {
 				continue
 			}
+			if kind == "albums" && q.Preset == "recentlyPlayed" && group.LastPlayed == 0 {
+				continue
+			}
 			groups = append(groups, group)
 		}
 	}
 	field := q.Sort
+	if q.Section == "albums" && q.Preset == "recentlyPlayed" {
+		field = "lastPlayed"
+		q.Desc = true
+	}
+	if q.Section == "albums" && q.Preset == "recentlyAdded" {
+		field = "lastAddedAt"
+		q.Desc = true
+	}
 	if q.Preset == "topArtists" {
 		field = "playCount"
 		q.Desc = true
@@ -362,6 +377,10 @@ func browseGroups(st State, tracks []Track, kind string, q BrowseQuery) []Browse
 			av, bv = int64(a.AlbumCount), int64(b.AlbumCount)
 		case "playCount":
 			av, bv = int64(a.PlayCount), int64(b.PlayCount)
+		case "lastPlayed":
+			av, bv = a.LastPlayed, b.LastPlayed
+		case "lastAddedAt":
+			av, bv = a.LastAddedAt, b.LastAddedAt
 		case "addedAt":
 			av, bv = a.AddedAt, b.AddedAt
 		case "modifiedAt":
