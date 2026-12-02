@@ -25,7 +25,7 @@ docker run -d --name harmonia-server --restart unless-stopped \
 
 For a source build, run `docker build -t harmonia-server .` and use `harmonia-server` instead of the GHCR image in the run command. Alternatively, set `MUSIC_PATH` in a local `.env` file and run `docker compose up -d --build`. The container includes FFmpeg/FFprobe. If you override the container user, grant it read access to music and write access to data/cache directories, plus permission to bind UDP 319/320 for AirPlay PTP.
 
-The example allows the player at `http://localhost:8080`. For a different hostname or another computer, set `HARMONIA_ORIGIN` to the actual player origin and enter the browser-reachable server address in the player's connection settings.
+The example allows the player at `http://localhost:8080`. Set `HARMONIA_ORIGIN` to the address where users open the player. The Compose example below routes browser requests through the player's Nginx proxy.
 
 ### Image tags and updates
 
@@ -53,7 +53,7 @@ services:
       HARMONIA_AIRPLAY_ARTWORK: "${HARMONIA_AIRPLAY_ARTWORK:-false}"
       HARMONIA_DISABLE_AIRPLAY: "${HARMONIA_DISABLE_AIRPLAY:-false}"
       HARMONIA_LISTEN: "${HARMONIA_LISTEN:-:8090}"
-      HARMONIA_ORIGIN: "http://${HARMONIA_HOST:-localhost}:8080"
+      HARMONIA_ORIGIN: "${HARMONIA_ORIGIN:-http://${HARMONIA_HOST:-localhost}:8080}"
       HARMONIA_TOKEN: "${HARMONIA_TOKEN:-}"
     volumes:
       - data:/data
@@ -68,6 +68,13 @@ services:
   web-player:
     image: ghcr.io/seancheung/harmonia-web-player:latest
     restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      API_UPSTREAM: "${API_UPSTREAM:-http://host.docker.internal:8090}"
     ports:
       - "8080:80"
 
@@ -80,14 +87,15 @@ Create a `.env` file beside it:
 
 ```dotenv
 MUSIC_PATH=/absolute/path/to/music
-HARMONIA_HOST=localhost
+HARMONIA_ORIGIN=http://localhost:8080
 HARMONIA_LISTEN=:8090
+API_UPSTREAM=http://host.docker.internal:8090
 HARMONIA_TOKEN=
 ```
 
 Use an existing absolute music directory readable by the container user. The named `data` volume holds persistent library metadata and playback settings; the separate `cache` volume holds artwork, transcoding and waveform caches.
 
-For access from another computer, replace `localhost` with the Docker host's LAN IP or hostname, such as `HARMONIA_HOST=192.168.1.20`. This value has no scheme or port. If authentication is desired, set a shared token and enter the same token in the player.
+For LAN access, set `HARMONIA_ORIGIN` to the player's origin, for example `http://192.168.1.20:8080`. If a gateway terminates HTTPS, use the public HTTPS origin.
 
 Start both containers:
 
@@ -98,10 +106,10 @@ docker compose ps
 ```
 
 1. Open `http://localhost:8080` (or `http://192.168.1.20:8080` for the LAN example).
-2. In **Settings → Server connection**, set the server URL to `http://localhost:8090` (or `http://192.168.1.20:8090`) and save. Do not append `/api`.
+2. Leave **Settings → Server connection → Server URL** empty. If you set `HARMONIA_TOKEN`, enter that token and save.
 3. Add `/music` as a source and run **Update library**.
 
-The static player makes API requests from the browser, so the server address must be reachable from that browser. Do not enter `http://server:8090`: the Compose service name is only resolvable inside Docker. This example uses separate HTTP ports; HTTPS deployments need an HTTPS API or a same-origin reverse proxy.
+Compose starts the player after the server's built-in `/api/health` check succeeds. The browser uses the player's origin for `/api/`. Nginx reaches the host-networked server through Docker's host gateway. Set `API_UPSTREAM` to the server origin reachable from the player container, with no path or trailing slash.
 
 To update both services:
 
@@ -147,7 +155,7 @@ This service is intended for a private network. For exposure outside it, configu
 
 ### Custom HTTP port and container health
 
-Set `HARMONIA_LISTEN=:9090` in the Compose `.env` file (or pass `-e HARMONIA_LISTEN=:9090` to `docker run`) and recreate the container. In host mode this changes the host port directly; no port mapping is needed. Update the player's server URL to `http://<server-host>:9090`. `HARMONIA_ORIGIN` remains the web player's origin, not the API address.
+For port 9090, set `HARMONIA_LISTEN=:9090` and `API_UPSTREAM=http://host.docker.internal:9090` in the Compose `.env` file, then run `docker compose up -d`. Host networking exposes the new port directly. With `docker run`, pass the listen setting to the server and the upstream setting to the player. The browser continues to use the player's origin.
 
 The image health check reads `HARMONIA_LISTEN` at runtime and calls the unauthenticated `/api/health` endpoint. Empty/unset values default to `:8090`, matching the server. Wildcard listeners (`:9090`, `0.0.0.0:9090`, `[::]:9090`) are checked through loopback; explicit bind addresses are checked as configured. HTTP health does not verify AirPlay discovery or receiver connectivity.
 
