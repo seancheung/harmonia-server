@@ -97,10 +97,16 @@ func TestRemoteStatusIncludesPlayedIDsWithoutQueue(t *testing.T) {
 	a.remote.saved.Index = 1
 	a.remote.saved.ShuffleVisited = []string{"000", "001"}
 	a.remote.mu.Unlock()
-	var first struct{ QueueVersion string }
+	var first struct {
+		QueueVersion string
+		Queue        []Track
+	}
 	res := request(t, a, "GET", "/api/remote", nil)
 	if err := json.Unmarshal(res.Body.Bytes(), &first); err != nil {
 		t.Fatal(err)
+	}
+	if len(first.Queue) != 2 || len(first.Queue[0].Artists) != 1 || first.Queue[0].Artists[0].ID != entityID("artist", "artist 00") {
+		t.Fatalf("remote queue lacks artist navigation IDs: %+v", first.Queue)
 	}
 	res = request(t, a, "GET", "/api/remote?queueVersion="+first.QueueVersion, nil)
 	var status struct {

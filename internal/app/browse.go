@@ -91,6 +91,16 @@ func cleanTrack(t Track, separators string) Track {
 	t.Cover = ""
 	return t
 }
+
+func (s *Store) resolvedTracks(ids []string) []Track {
+	tracks := s.Tracks(ids)
+	separators := s.snapshot().TagSeparators
+	for i := range tracks {
+		tracks[i] = cleanTrack(tracks[i], separators)
+	}
+	return tracks
+}
+
 func browseTracks(st State, q BrowseQuery) ([]Track, *Playlist) {
 	var playlist *Playlist
 	if q.Section == "playlists" && q.Detail != "" {

@@ -144,12 +144,7 @@ func (a *App) Handler() http.Handler {
 			respond(w, 400, map[string]string{"error": "at most 200 IDs are allowed"})
 			return
 		}
-		tracks := a.store.Tracks(body.IDs)
-		separators := a.store.snapshot().TagSeparators
-		for i := range tracks {
-			tracks[i] = cleanTrack(tracks[i], separators)
-		}
-		respond(w, 200, map[string]any{"items": tracks})
+		respond(w, 200, map[string]any{"items": a.store.resolvedTracks(body.IDs)})
 	})
 	m.HandleFunc("POST /api/sources", a.sources)
 	m.HandleFunc("PUT /api/sources/{id}", a.sources)

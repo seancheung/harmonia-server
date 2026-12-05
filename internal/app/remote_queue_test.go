@@ -254,7 +254,7 @@ func TestRemoteContinuousPlaybackUsesOneSession(t *testing.T) {
 }
 
 func TestRemoteContinuousControlCancelsPrefetch(t *testing.T) {
-	for _, action := range []string{"pause", "seek", "next", "timer", "clear", "append", "move", "remove", "repeat", "shuffle"} {
+	for _, action := range []string{"pause", "seek", "next", "timer", "clear", "append", "move", "remove", "shuffle"} {
 		t.Run(action, func(t *testing.T) {
 			a, sessions, active := continuousFixture(t)
 			remoteOK(t, a, map[string]any{"action": "start", "ids": []string{"a", "b"}})
@@ -277,9 +277,6 @@ func TestRemoteContinuousControlCancelsPrefetch(t *testing.T) {
 			if action == "remove" {
 				command["index"] = 1
 			}
-			if action == "repeat" {
-				command["repeat"] = "all"
-			}
 			if action == "shuffle" {
 				command["shuffle"] = true
 			}
@@ -299,6 +296,50 @@ func TestRemoteContinuousControlCancelsPrefetch(t *testing.T) {
 				t.Fatalf("leaked PCM handles: %d", active.Load())
 			}
 		})
+	}
+}
+
+func TestRemoteRepeatKeepsSessionAndReplansSuccessor(t *testing.T) {
+	a, sessions, _ := continuousFixture(t)
+	remoteOK(t, a, map[string]any{"action": "start", "ids": []string{"a", "b"}})
+	s := awaitQueueSession(t, sessions)
+	for _, mode := range []string{"all", "single", "off"} {
+		remoteOK(t, a, map[string]any{"action": "repeat", "repeat": mode})
+		select {
+		case <-s.done:
+			t.Fatalf("repeat %s interrupted the current stream", mode)
+		default:
+		}
+	}
+	close(s.gate)
+	remoteWait(t, a.remote, func() bool { return a.remote.state == "stop" })
+	if len(s.frames) != 1 || s.frames[0] != 400 {
+		t.Fatalf("unexpected track boundaries: %v", s.frames)
+	}
+}
+
+func TestRemoteQueueRepeatSingleReplacesPreparedTrack(t *testing.T) {
+	q, _, _, releases := queueReaderFixture(t)
+	a, _, _ := continuousFixture(t)
+	q.r.app = a
+	q.r.openPCM = a.remote.openPCM
+	q.r.saved.Repeat = "single"
+	q.progress(time.Second / 44100)
+	if q.r.saved.Listened <= 0 {
+		t.Fatal("repeat change froze audible progress")
+	}
+	first := make([]byte, 12)
+	if _, err := io.ReadFull(q, first); err != nil {
+		t.Fatal(err)
+	}
+	<-q.next.done
+	sample := make([]byte, 4)
+	if _, err := io.ReadFull(q, sample); err != nil || !bytes.Equal(sample, []byte{1, 1, 1, 1}) {
+		t.Fatalf("expected same track after repeat change: %x, %v", sample, err)
+	}
+	q.close()
+	if *releases != 1 {
+		t.Fatalf("stale successor released %d times", *releases)
 	}
 }
 

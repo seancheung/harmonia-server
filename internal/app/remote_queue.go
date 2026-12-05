@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/harmonia/harmonia-server/internal/airplay"
@@ -99,16 +100,32 @@ type remoteQueueReader struct {
 	current     *queuedTrack
 	pending     []*queuedTrack
 	next        *preparedTrack
+	retired     sync.WaitGroup
 	eof         bool
 	skipArtwork bool
 }
 
 func (q *remoteQueueReader) close() {
 	q.next.close()
+	q.retired.Wait()
 	if q.current.release != nil {
 		q.current.release()
 		q.current.release = nil
 	}
+}
+
+// A repeat change only affects audio that has not been sent to the receiver.
+// Replace the lookahead without waiting on its decoder in the RTP send loop.
+func (q *remoteQueueReader) refreshRepeat() {
+	q.r.mu.Lock()
+	mode := q.r.saved.Repeat
+	q.r.mu.Unlock()
+	if mode == q.current.saved.Repeat {
+		return
+	}
+	q.retired.Go(q.next.close)
+	q.current.saved.Repeat = mode
+	q.next = q.r.prepareTrack(q.ctx, q.current.saved)
 }
 
 func (q *remoteQueueReader) Read(b []byte) (int, error) {
@@ -119,6 +136,7 @@ func (q *remoteQueueReader) Read(b []byte) (int, error) {
 		if err := q.ctx.Err(); err != nil {
 			return 0, err
 		}
+		q.refreshRepeat()
 		n, err := q.current.pcm.Read(b)
 		// Preserve bytes before looking ahead; io.ReadFull will join the partial
 		// packet to the next track without inserting silence.
@@ -200,7 +218,7 @@ func (q *remoteQueueReader) progress(position time.Duration) {
 		}
 		q.r.mu.Lock()
 		if q.generation == q.r.generation && slices.Equal(q.r.saved.Queue, t.saved.Queue) &&
-			q.r.saved.Repeat == t.saved.Repeat && q.r.saved.Shuffle == t.saved.Shuffle {
+			q.r.saved.Shuffle == t.saved.Shuffle {
 			if q.r.saved.PlaybackSession != t.saved.PlaybackSession {
 				q.r.saved.ShuffleVisited = slices.Clone(t.saved.ShuffleVisited)
 			}

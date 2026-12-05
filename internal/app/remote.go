@@ -369,7 +369,7 @@ func (r *Remote) Status(w http.ResponseWriter, req *http.Request) {
 	}
 	result := map[string]any{"configured": true, "protocol": protocol, "player": map[string]any{"state": state, "item_progress_ms": saved.Position, "item_length_ms": length, "repeat": saved.Repeat, "shuffle": saved.Shuffle, "volume": volume}, "error": lastError, "deadline": saved.Deadline, "waiting": saved.Waiting, "finish": saved.Finish, "index": saved.Index, "gainContext": saved.GainContext, "playedIds": saved.ShuffleVisited, "queueVersion": version, "outputId": saved.Output, "audioParameters": map[string]any{"ruleSet": "", "gain": remoteGainMode(saved), "preamp": saved.Preamp, "protect": saved.Protect}, "failure": saved.Failure, "replayGain": map[string]any{"gain": saved.Gain, "preamp": saved.Preamp, "protect": saved.Protect}, "transportFormat": map[string]any{"codec": "alac", "sampleRate": airplay.SampleRate, "bitDepth": 16, "channels": 2}}
 	if req.URL.Query().Get("queueVersion") != version {
-		result["queue"] = r.app.store.Tracks(saved.Queue)
+		result["queue"] = r.app.store.resolvedTracks(saved.Queue)
 	}
 	respond(w, 200, result)
 }
@@ -920,7 +920,7 @@ func (r *Remote) command(b remoteCommand) error {
 	// Queue/policy edits invalidate already buffered successors. Restart at the
 	// audible position rather than letting a previously planned track leak through.
 	switch b.Action {
-	case "append", "move", "remove", "repeat", "shuffle", "timer":
+	case "append", "move", "remove", "shuffle", "timer":
 		r.mu.Lock()
 		_, continuous := r.session.(continuousSession)
 		r.mu.Unlock()
