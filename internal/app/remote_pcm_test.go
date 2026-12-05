@@ -9,6 +9,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -215,5 +218,58 @@ func TestWAVPCMReadsRF64(t *testing.T) {
 	got, err := io.ReadAll(reader)
 	if err != nil || !bytes.Equal(got, pcm) {
 		t.Fatalf("RF64 data: %q %v", got, err)
+	}
+}
+
+func TestRemoteReadsLiveFFmpegOutputAndDiscardsCancelledCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell FFmpeg wrapper")
+	}
+	a, _ := remoteFixture(t)
+	track, source, err := trackFromState(a.store.Read(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := []byte{3, 2, 1, 0}
+	samples := bytes.Repeat(frame, 44100*8)
+	if err := os.WriteFile(source, testPCMBytes(samples), 0600); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(t.TempDir(), "decoder")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexec ffmpeg -re \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	a.cache.ffmpeg = wrapper
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	pcm, release, err := a.remotePCM(ctx, track, source, RemoteSaved{Position: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release = sync.OnceFunc(release)
+	defer release()
+	g, ok := pcm.(*growingPCM)
+	if !ok {
+		t.Fatal("playback waited for eight seconds of input")
+	}
+	buf := make([]byte, 4096)
+	if _, err := io.ReadFull(pcm, buf); err != nil || !bytes.Equal(buf, samples[4410*4:4410*4+len(buf)]) {
+		t.Fatalf("incorrect live samples: %v", err)
+	}
+	select {
+	case <-g.done:
+		t.Fatal("slow decoder already finished")
+	default:
+	}
+	cancel()
+	release()
+	files, err := os.ReadDir(a.cache.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if strings.HasSuffix(f.Name(), ".part") || strings.HasSuffix(f.Name(), ".wav") {
+			t.Fatalf("cancelled conversion left %s", f.Name())
+		}
 	}
 }

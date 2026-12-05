@@ -23,7 +23,7 @@ func connectRAOP(ctx context.Context, device Device, id string, record bool) (*S
 	if device.UnsupportedReason != "" {
 		return nil, errors.New(device.UnsupportedReason)
 	}
-	c, err := dial(device, id)
+	c, err := dialContext(ctx, device, id)
 	if err != nil {
 		return nil, err
 	}

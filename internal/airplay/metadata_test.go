@@ -147,3 +147,53 @@ func TestArtworkTransportFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestResumeSendsProgressAndOnlyChangedTrackData(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	reader := bufio.NewReader(server)
+	s := &Session{ctrl: &control{conn: client, rw: client, reader: bufio.NewReader(client)}}
+	m := TrackMetadata{ID: "a", Title: "first", Duration: time.Minute, HasArtwork: true}
+	art := []byte("\x89PNG\r\n\x1a\ncover")
+	check := func(types ...string) {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() {
+			if err := s.Metadata(m); err != nil {
+				done <- err
+				return
+			}
+			done <- s.Artwork(art)
+		}()
+		for _, typ := range types {
+			server.SetReadDeadline(time.Now().Add(time.Second))
+			request, err := readMessage(reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := request.header.Get("Content-Type"); got != typ {
+				t.Fatalf("request %q, want %q", got, typ)
+			}
+			fmt.Fprintf(server, "RTSP/1.0 200 OK\r\nCSeq: %s\r\n\r\n", request.header.Get("CSeq"))
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("unexpected extra RTSP request")
+		}
+	}
+	check("text/parameters", "application/x-dmap-tagged", "image/png")
+	s.flushedAt = time.Now()
+	m.Position = 2 * time.Second
+	check("text/parameters")
+	art = append(art, '!')
+	check("text/parameters", "image/png")
+	m.PlaybackID = "new queue item with the same ID"
+	check("text/parameters", "application/x-dmap-tagged", "image/png")
+	m.ID = "b"
+	check("text/parameters", "application/x-dmap-tagged", "image/png")
+}

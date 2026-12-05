@@ -71,12 +71,12 @@ func (r *Remote) prepareTrack(ctx context.Context, current RemoteSaved) *prepare
 		if err != nil {
 			return
 		}
-		frames := pcmFrames(pcm)
-		if frames <= 0 {
+		// When this becomes the active track, its decoder must outlive the
+		// lookahead slot. Transfer cancellation along with the file lease.
+		p.track = &queuedTrack{track: track, saved: saved, pcm: pcm, frames: pcmFrames(pcm), release: func() {
+			cancel()
 			release()
-			return
-		}
-		p.track = &queuedTrack{track: track, saved: saved, pcm: pcm, release: release, frames: frames}
+		}}
 	}()
 	return p
 }
@@ -98,12 +98,14 @@ type remoteQueueReader struct {
 	ctx         context.Context
 	session     continuousSession
 	generation  uint64
+	readBytes   int64
 	current     *queuedTrack
 	pending     []*queuedTrack
 	next        *preparedTrack
 	retired     sync.WaitGroup
 	eof         bool
 	skipArtwork bool
+	decodeErr   error
 }
 
 func (q *remoteQueueReader) close() {
@@ -142,10 +144,21 @@ func (q *remoteQueueReader) Read(b []byte) (int, error) {
 		// Preserve bytes before looking ahead; io.ReadFull will join the partial
 		// packet to the next track without inserting silence.
 		if n > 0 {
+			q.readBytes += int64(n)
 			return n, errWithoutEOF(err)
 		}
 		if err != io.EOF {
+			var sourceErr remoteTrackError
+			if errors.As(err, &sourceErr) && q.pending[0] != q.current {
+				// The receiver is still playing the previous song. Drain the valid
+				// samples so progress and failure policy refer to the failing track.
+				q.eof, q.decodeErr = true, err
+				return 0, io.EOF
+			}
 			return n, err
+		}
+		if q.current.frames == 0 {
+			q.current.frames = q.readBytes / 4
 		}
 		if q.current.release != nil {
 			q.current.release()
@@ -157,6 +170,7 @@ func (q *remoteQueueReader) Read(b []byte) (int, error) {
 		default:
 			// Never block the RTP clock on conversion. Drain this track and let
 			// the normal completion path start the successor when it is ready.
+			airplay.TraceFrom(q.ctx).Log("queue_boundary", time.Now(), "reason=successor_not_ready")
 			return 0, io.EOF
 		}
 		next := q.next.track
@@ -177,7 +191,7 @@ func (q *remoteQueueReader) Read(b []byte) (int, error) {
 		if !q.skipArtwork {
 			artwork, _ = remoteArtwork(q.r.app.cachedArtworkPath(next.track.ArtworkRevision))
 		}
-		m := airplay.TrackMetadata{ID: next.track.ID, Title: next.track.Title, Artist: next.track.Artist, Album: next.track.Album, AlbumArtist: next.track.AlbumArtist, Number: next.track.Number, Disc: next.track.Disc, Duration: time.Duration(next.track.Duration * float64(time.Second)), HasArtwork: len(artwork) > 0}
+		m := airplay.TrackMetadata{PlaybackID: next.saved.PlaybackSession, ID: next.track.ID, Title: next.track.Title, Artist: next.track.Artist, Album: next.track.Album, AlbumArtist: next.track.AlbumArtist, Number: next.track.Number, Disc: next.track.Disc, Duration: time.Duration(next.track.Duration * float64(time.Second)), HasArtwork: len(artwork) > 0}
 		if err := q.session.MetadataAt(m, uint64(next.start)); err != nil {
 			return 0, err
 		}
@@ -190,9 +204,9 @@ func (q *remoteQueueReader) Read(b []byte) (int, error) {
 				}
 			}
 		}
-		q.next.track = nil // transfer ownership before closing the preparation job
-		q.next.close()
+		q.next.track = nil // next.release owns the decoder and its cancellation
 		q.current = next
+		q.readBytes = 0
 		q.pending = append(q.pending, next)
 		q.next = q.r.prepareTrack(q.ctx, next.saved)
 		q.eof = false
@@ -212,8 +226,11 @@ func (q *remoteQueueReader) progress(position time.Duration) {
 		t := q.pending[0]
 		start := time.Duration(t.start) * time.Second / airplay.SampleRate
 		end := time.Duration(t.start+t.frames) * time.Second / airplay.SampleRate
-		elapsed := min(max(position-start, 0), end-start)
-		complete := position >= end
+		elapsed := max(position-start, 0)
+		complete := t.frames > 0 && position >= end
+		if complete {
+			elapsed = end - start
+		}
 		if !t.counted && !t.completed && (t.saved.Listened+elapsed.Seconds() >= 15 || complete) {
 			t.counted = q.r.app.store.RecordPlayed(t.track.ID, t.saved.PlaybackSession, t.saved.Listened+elapsed.Seconds(), complete, t.saved.Seeked, time.Now()) == nil
 		}
@@ -247,5 +264,8 @@ func (r *Remote) streamQueue(ctx context.Context, session continuousSession, pcm
 	q := &remoteQueueReader{r: r, ctx: ctx, session: session, generation: generation, current: first, pending: []*queuedTrack{first}, skipArtwork: skipArtwork}
 	q.next = r.prepareTrack(ctx, first.saved)
 	defer q.close()
-	return session.Stream(ctx, q, q.progress)
+	if err := session.Stream(ctx, q, q.progress); err != nil {
+		return err
+	}
+	return q.decodeErr
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -631,7 +632,18 @@ func TestRemoteDecodeFailureSkipsToNextTrack(t *testing.T) {
 	}
 	remoteOK(t, a, map[string]any{"action": "failure", "failure": "skip"})
 	remoteOK(t, a, map[string]any{"action": "start", "ids": []string{"a", "b"}})
-	// The invalid source is rejected before opening a receiver session.
+	// The speculative connection for the invalid source is closed without audio.
+	bad := <-sessions
+	select {
+	case <-bad.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("failed track retained its receiver")
+	}
+	select {
+	case <-bad.started:
+		t.Fatal("invalid source streamed audio")
+	default:
+	}
 	good := awaitSession(t, sessions)
 	if good.metadata.ID != "b" {
 		t.Fatalf("connected for invalid source: %s", good.metadata.ID)
@@ -679,81 +691,109 @@ func TestRemoteRetriesUnstartedSessionOnce(t *testing.T) {
 	}
 }
 
-// Capture the actual PCM handed to the transport, including the primed packet.
+// Report the first audio separately, before draining the rest of the source.
 type recordingAirplaySession struct {
 	*testAirplaySession
-	pcm bytes.Buffer
+	first chan struct{}
+	pcm   bytes.Buffer
 }
 
 func (s *recordingAirplaySession) Stream(ctx context.Context, reader io.Reader, progress func(time.Duration)) error {
+	if _, err := io.CopyN(&s.pcm, reader, airplay.PCMBytes); err != nil {
+		return err
+	}
+	close(s.first)
 	return s.testAirplaySession.Stream(ctx, io.TeeReader(reader, &s.pcm), progress)
 }
 
-func TestRemotePrimesDecoderBeforeConnectingAndAdvancing(t *testing.T) {
+func TestRemoteStreamsCacheMissDuringConversionAndConnectsInParallel(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell decoder fixture")
 	}
 	a, _ := remoteFixture(t)
 	dir := t.TempDir()
-	marker := filepath.Join(dir, "ready")
-	t.Setenv("HARMONIA_TEST_PCM_READY", marker)
-	decoder := filepath.Join(dir, "decoder")
-	// Simulate slow probing followed by a short, valid stereo PCM tail.
-	wav := filepath.Join(dir, "input.wav")
-	if err := os.WriteFile(wav, testPCMBytes([]byte("12345678")), 0600); err != nil {
+	t.Setenv("HARMONIA_TEST_STREAM_DIR", dir)
+	want := bytes.Repeat([]byte{4, 3, 2, 1}, 12000)
+	if err := os.WriteFile(filepath.Join(dir, "source.wav"), testPCMBytes(want), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HARMONIA_TEST_PCM_INPUT", wav)
-	script := "#!/bin/sh\nsleep 0.1\nfor arg do output=$arg; done\ncp \"$HARMONIA_TEST_PCM_INPUT\" \"$output\"\n: > \"$HARMONIA_TEST_PCM_READY\"\n"
+	decoder := filepath.Join(dir, "decoder")
+	// Neither branch can finish by itself. The decoder waits for the dial,
+	// then waits again for the test to observe the first packet of PCM.
+	script := `#!/bin/sh
+set -eu
+for arg do output=$arg; done
+cd "$HARMONIA_TEST_STREAM_DIR"
+touch decoding
+while [ ! -f connected ]; do sleep 0.01; done
+dd if=source.wav of="$output" bs=1024 count=32 2>/dev/null
+while [ ! -f finish ]; do sleep 0.01; done
+dd if=source.wav bs=1024 skip=32 2>/dev/null >> "$output"
+`
 	if err := os.WriteFile(decoder, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	a.cache.ffmpeg = decoder
-	sessions := make(chan *recordingAirplaySession, 2)
-	a.remote.connect = func(context.Context, airplay.Device, string, *airplay.Credentials) (remoteSession, error) {
-		if err := os.Remove(marker); err != nil {
-			return nil, fmt.Errorf("connected before PCM was ready: %w", err)
+	session := &recordingAirplaySession{first: make(chan struct{}), testAirplaySession: &testAirplaySession{done: make(chan struct{}), finish: make(chan struct{}), started: make(chan struct{})}}
+	a.remote.connect = func(ctx context.Context, _ airplay.Device, _ string, _ *airplay.Credentials) (remoteSession, error) {
+		for {
+			if _, err := os.Stat(filepath.Join(dir, "decoding")); err == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Millisecond):
+			}
 		}
-		s := &recordingAirplaySession{testAirplaySession: &testAirplaySession{done: make(chan struct{}), finish: make(chan struct{}), started: make(chan struct{})}}
-		sessions <- s
-		return s, nil
+		return session, os.WriteFile(filepath.Join(dir, "connected"), nil, 0600)
 	}
-	remoteOK(t, a, map[string]any{"action": "gain", "gain": "track", "preamp": -3, "protect": true})
-	remoteOK(t, a, map[string]any{"action": "start", "ids": []string{"a", "b"}, "index": 0})
-	for range 2 {
-		var s *recordingAirplaySession
-		select {
-		case s = <-sessions:
-		case <-time.After(3 * time.Second):
-			t.Fatal("decoder did not connect")
-		}
-		select {
-		case <-s.started:
-		case <-time.After(3 * time.Second):
-			t.Fatal("stream did not start")
-		}
-		if got := s.pcm.String(); got != "12345678" {
-			t.Fatalf("PCM lost or duplicated: %q", got)
-		}
-		close(s.finish)
+	remoteOK(t, a, map[string]any{"action": "start", "ids": []string{"a"}})
+	select {
+	case <-session.first:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no audio while the decoder and handshake overlapped")
 	}
-	remoteWait(t, a.remote, func() bool { return a.remote.state == "stop" })
+	if err := os.WriteFile(filepath.Join(dir, "finish"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-session.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("did not drain decoder")
+	}
+	if !bytes.Equal(session.pcm.Bytes(), want) {
+		t.Fatalf("streamed %d incorrect PCM bytes", session.pcm.Len())
+	}
+	remoteOK(t, a, map[string]any{"action": "pause"})
+	a.cache.ffmpeg = filepath.Join(dir, "missing")
+	track, source, _ := trackFromState(a.store.Read(), "a")
+	pcm, release, err := a.remotePCM(context.Background(), track, source, RemoteSaved{Position: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	data, err := io.ReadAll(pcm)
+	if err != nil || !bytes.Equal(data, want[4410*4:]) {
+		t.Fatal("finalized cache seek did not match streamed samples", err)
+	}
 }
 
-func TestRemoteDecoderFailureDoesNotConnect(t *testing.T) {
+func TestRemoteDecoderFailureCancelsPendingConnection(t *testing.T) {
 	a, _ := remoteFixture(t)
 	a.cache.ffmpeg = filepath.Join(t.TempDir(), "missing-decoder")
-	connected := make(chan struct{}, 1)
-	a.remote.connect = func(context.Context, airplay.Device, string, *airplay.Credentials) (remoteSession, error) {
-		connected <- struct{}{}
-		return nil, errors.New("unexpected connection")
+	cancelled := make(chan struct{})
+	a.remote.connect = func(ctx context.Context, _ airplay.Device, _ string, _ *airplay.Credentials) (remoteSession, error) {
+		<-ctx.Done()
+		close(cancelled)
+		return nil, ctx.Err()
 	}
 	remoteOK(t, a, map[string]any{"action": "start", "ids": []string{"a"}, "index": 0})
-	remoteWait(t, a.remote, func() bool { return a.remote.lastError != "" })
+	remoteWait(t, a.remote, func() bool { return strings.Contains(a.remote.lastError, "conversion failed") })
 	select {
-	case <-connected:
-		t.Fatal("connected before decoder failure")
+	case <-cancelled:
 	default:
+		t.Fatal("decoder failure leaked a pending connection")
 	}
 }
 
@@ -964,5 +1004,27 @@ func TestRemoteManualTrackChangesKeepSessionAcrossCancelledPreparation(t *testin
 	case <-connected:
 		t.Fatal("manual track change reconnected")
 	default:
+	}
+}
+
+func TestAirPlayPlaybackTraceOptIn(t *testing.T) {
+	for _, setting := range []string{"", "true"} {
+		t.Run("setting="+setting, func(t *testing.T) {
+			t.Setenv("HARMONIA_AIRPLAY_TRACE", setting)
+			a, sessions := remoteFixture(t)
+			a.config.AirPlayTrace = ConfigFromEnv().AirPlayTrace
+			var logs bytes.Buffer
+			old := log.Writer()
+			log.SetOutput(&logs)
+			defer log.SetOutput(old)
+			remoteOK(t, a, map[string]any{"action": "start", "ids": []string{"a"}})
+			awaitSession(t, sessions)
+			a.remote.Close()
+			for _, field := range []string{"AirPlay trace", "stage=connect", "stage=pcm_source", "stage=pcm_ready", "stage=metadata", "duration_ms=", "elapsed_ms="} {
+				if strings.Contains(logs.String(), field) != (setting == "true") {
+					t.Fatalf("setting=%q field=%s logs=%s", setting, field, logs.String())
+				}
+			}
+		})
 	}
 }

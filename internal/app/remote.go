@@ -68,6 +68,7 @@ type remoteEnd struct {
 	err        error
 }
 type Remote struct {
+	heldRelease                sync.Mutex // serialize teardown before a new connection binds clock ports
 	playback                   sync.Mutex
 	commands                   sync.Mutex
 	mu                         sync.Mutex
@@ -97,6 +98,7 @@ type Remote struct {
 	closed                     bool
 
 	// Protected by mu. A worker claims the flushed session only after its PCM is ready.
+	trace     *airplay.PlaybackTrace
 	held      resumableSession
 	holdUntil time.Time
 }
@@ -193,21 +195,33 @@ func (r *Remote) cancelPlayback() {
 	r.interruptPlayback(false)
 }
 
-func (r *Remote) releaseHeld(expiredOnly bool) {
+func (r *Remote) releaseHeld(expiredOnly bool) bool {
+	r.heldRelease.Lock()
+	defer r.heldRelease.Unlock()
 	r.mu.Lock()
+	trace := r.trace
 	var held resumableSession
 	if !expiredOnly || !time.Now().Before(r.holdUntil) {
 		held, r.held = r.held, nil
 	}
+	available := r.held != nil
 	r.mu.Unlock()
 	if held != nil {
+		reason := "invalidated"
+		if expiredOnly {
+			reason = "hold_expired"
+		}
+		trace.Log("release_held", time.Now(), "reason=%s", reason)
 		held.Close()
 	}
+	return available
 }
 
 func (r *Remote) interruptPlayback(keep bool) {
 	r.mu.Lock()
 	r.generation++
+	trace := r.trace
+	started := time.Now()
 	cancel, session, done := r.cancel, r.session, r.workerDone
 	r.cancel = nil
 	r.session = nil
@@ -225,14 +239,18 @@ func (r *Remote) interruptPlayback(keep bool) {
 		// is blocked in receiver I/O, close the connection promptly instead.
 		select {
 		case <-done:
-			if reusable.Flush() == nil {
+			err := reusable.Flush()
+			trace.Log("flush", started, "err=%v", err)
+			if err == nil {
 				r.mu.Lock()
 				r.held = reusable
 				r.holdUntil = time.Now().Add(30 * time.Second)
 				r.mu.Unlock()
 				return
 			}
+			trace.Log("release_session", started, "reason=flush_failed err=%v", err)
 		case <-time.After(100 * time.Millisecond):
+			trace.Log("release_session", started, "reason=writer_timeout")
 		}
 	}
 	if session != nil {
@@ -418,6 +436,7 @@ func (r *Remote) Status(w http.ResponseWriter, req *http.Request) {
 	respond(w, 200, result)
 }
 func (r *Remote) start() error {
+	started := time.Now()
 	r.mu.Lock()
 	saved := cloneRemoteSaved(r.saved)
 	device, ok := r.devices[saved.Output]
@@ -460,6 +479,11 @@ func (r *Remote) start() error {
 	r.state = "loading"
 	r.lastError = ""
 	generation := r.generation
+	if r.app.config.AirPlayTrace {
+		ctx = airplay.WithPlaybackTrace(ctx, device.ID, trackID, generation, started)
+	}
+	trace := airplay.TraceFrom(ctx)
+	r.trace = trace
 	r.mu.Unlock()
 	r.wg.Add(1)
 	go func() {
@@ -467,6 +491,7 @@ func (r *Remote) start() error {
 		defer close(done)
 		r.playback.Lock()
 		defer r.playback.Unlock()
+		trace.Log("worker_ready", started, "")
 		wasHeld := false
 		if ctx.Err() != nil {
 			return
@@ -478,53 +503,30 @@ func (r *Remote) start() error {
 		skipArtwork := !r.app.config.AirPlayArtwork
 		var artwork []byte
 		if !skipArtwork {
+			artworkStart := time.Now()
 			var artworkErr error
 			artwork, artworkErr = remoteArtwork(r.app.cachedArtworkPath(track.ArtworkRevision))
+			trace.Log("read_artwork", artworkStart, "err=%v", artworkErr)
 			if artworkErr != nil {
 				log.Printf("AirPlay artwork for track %s: %v", track.ID, artworkErr)
 			}
 		}
 		play := func() error {
 			queueHandled = false
-			pcm, release, e := r.openPCM(ctx, track, path, saved)
-			if e != nil {
-				return remoteTrackError{e}
-			}
-			release = sync.OnceFunc(release)
-			defer release()
 			var credentials *airplay.Credentials
 			if paired {
 				credentials = &cred
 			}
+			session, reused, pcm, release, e := r.prepareStart(ctx, track, path, saved, generation, func(ctx context.Context) (remoteSession, error) {
+				return r.connect(ctx, device, identity, credentials)
+			})
+			if e != nil {
+				return e
+			}
+			wasHeld = reused
+			release = sync.OnceFunc(release)
+			defer release()
 			r.mu.Lock()
-			if generation != r.generation {
-				r.mu.Unlock()
-				return context.Canceled
-			}
-			paused := r.held
-			r.held = nil
-			var session remoteSession
-			if paused != nil && time.Now().Before(r.holdUntil) {
-				session = paused
-				wasHeld = true
-			} else {
-				r.mu.Unlock()
-				if paused != nil {
-					paused.Close()
-					paused = nil
-				}
-				session, e = r.connect(ctx, device, identity, credentials)
-				if e != nil {
-					return e
-				}
-				r.mu.Lock()
-				if generation != r.generation {
-					r.mu.Unlock()
-					session.Close()
-					return context.Canceled
-				}
-			}
-			r.session = session
 			volume := r.saved.Volume
 			setVolume := r.volumePending
 			r.mu.Unlock()
@@ -539,19 +541,28 @@ func (r *Remote) start() error {
 					session.Close()
 				}
 			}()
-			if paused != nil {
-				if err := paused.Resume(); err != nil {
+			if reused {
+				start := time.Now()
+				err := session.(resumableSession).Resume()
+				trace.Log("resume", start, "err=%v", err)
+				if err != nil {
 					return fmt.Errorf("%w: %w", airplay.ErrSessionNotStarted, err)
 				}
 			}
-			if e = session.Metadata(airplay.TrackMetadata{HasArtwork: !skipArtwork && len(artwork) > 0, ID: track.ID, Title: track.Title, Artist: track.Artist, Album: track.Album, AlbumArtist: track.AlbumArtist, Number: track.Number, Disc: track.Disc, Duration: time.Duration(track.Duration * float64(time.Second)), Position: time.Duration(saved.Position) * time.Millisecond}); e != nil {
-				if paused != nil {
+			start := time.Now()
+			e = session.Metadata(airplay.TrackMetadata{PlaybackID: playID, HasArtwork: !skipArtwork && len(artwork) > 0, ID: track.ID, Title: track.Title, Artist: track.Artist, Album: track.Album, AlbumArtist: track.AlbumArtist, Number: track.Number, Disc: track.Disc, Duration: time.Duration(track.Duration * float64(time.Second)), Position: time.Duration(saved.Position) * time.Millisecond})
+			trace.Log("metadata", start, "reused=%t err=%v", reused, e)
+			if e != nil {
+				if reused {
 					return fmt.Errorf("%w: %w", airplay.ErrSessionNotStarted, e)
 				}
 				return e
 			}
 			if !skipArtwork {
-				if artworkErr := session.Artwork(artwork); artworkErr != nil {
+				start = time.Now()
+				artworkErr := session.Artwork(artwork)
+				trace.Log("artwork", start, "err=%v", artworkErr)
+				if artworkErr != nil {
 					log.Printf("AirPlay artwork for track %s was not accepted: %v", track.ID, artworkErr)
 					if errors.Is(artworkErr, airplay.ErrArtworkTransport) {
 						skipArtwork = true
@@ -560,8 +571,11 @@ func (r *Remote) start() error {
 				}
 			}
 			if setVolume {
-				if e = session.Volume(volume); e != nil {
-					if paused != nil {
+				start = time.Now()
+				e = session.Volume(volume)
+				trace.Log("volume", start, "err=%v", e)
+				if e != nil {
+					if reused {
 						return fmt.Errorf("%w: %w", airplay.ErrSessionNotStarted, e)
 					}
 					return e
@@ -570,7 +584,7 @@ func (r *Remote) start() error {
 				r.volumePending = false
 				r.mu.Unlock()
 			}
-			if continuous, ok := session.(continuousSession); ok && pcmFrames(pcm) > 0 {
+			if continuous, ok := session.(continuousSession); ok {
 				queueHandled = true
 				return r.streamQueue(ctx, continuous, pcm, release, track, saved, generation, skipArtwork)
 			}
@@ -599,8 +613,9 @@ func (r *Remote) start() error {
 			return nil
 		}
 		err := play()
-		if (errors.Is(err, airplay.ErrSessionNotStarted) || (!queueHandled && errors.Is(err, airplay.ErrArtworkTransport))) && ctx.Err() == nil {
-			log.Printf("AirPlay output %s closed before audio started; reconnecting once: %v", device.ID, err)
+		var sourceErr remoteTrackError
+		if !errors.As(err, &sourceErr) && (errors.Is(err, airplay.ErrSessionNotStarted) || (!queueHandled && errors.Is(err, airplay.ErrArtworkTransport))) && ctx.Err() == nil {
+			trace.Log("reconnect", time.Now(), "reused=%t reason=%v", wasHeld, err)
 			if !wasHeld {
 				select {
 				case <-ctx.Done():
@@ -685,8 +700,10 @@ func (r *Remote) Command(w http.ResponseWriter, req *http.Request) {
 func (r *Remote) command(b remoteCommand) error {
 	r.mu.Lock()
 	saved := r.saved
+	trace := r.trace
 	playing := r.state == "play" || r.state == "loading"
 	r.mu.Unlock()
+	trace.Log("command", time.Now(), "action=%q", b.Action)
 	if b.Action == "start" || b.Action == "play" || b.Action == "select" || b.Action == "next" || b.Action == "previous" {
 		r.mu.Lock()
 		r.failed = nil

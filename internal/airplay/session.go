@@ -17,6 +17,9 @@ import (
 
 type Session struct {
 	metadata              MetadataSupport
+	lastMetadata          TrackMetadata
+	lastArtwork           [32]byte
+	artworkSent           bool
 	legacy                bool
 	aesKey, aesIV         []byte
 	active                atomic.Bool
@@ -41,10 +44,15 @@ type Session struct {
 }
 
 func dial(device Device, id string) (*control, error) {
+	return dialContext(context.Background(), device, id)
+}
+
+func dialContext(ctx context.Context, device Device, id string) (*control, error) {
 	if device.Port < 1 || device.Port > 65535 || net.ParseIP(device.Address) == nil {
 		return nil, errors.New("invalid AirPlay endpoint")
 	}
-	conn, e := net.DialTimeout("tcp4", net.JoinHostPort(device.Address, strconv.Itoa(device.Port)), 5*time.Second)
+	d := net.Dialer{Timeout: 5 * time.Second}
+	conn, e := d.DialContext(ctx, "tcp4", net.JoinHostPort(device.Address, strconv.Itoa(device.Port)))
 	if e != nil {
 		return nil, e
 	}
@@ -54,6 +62,8 @@ func dial(device Device, id string) (*control, error) {
 		c.url = "rtsp://" + conn.LocalAddr().(*net.TCPAddr).IP.String() + "/" + strconv.FormatInt(time.Now().UnixNano(), 10)
 		return c, nil
 	}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 	if _, e = c.request("GET", "/info", "", nil, nil); e != nil {
 		conn.Close()
 		return nil, e
@@ -67,7 +77,7 @@ func Connect(ctx context.Context, device Device, id string, cred *Credentials) (
 	if cred != nil {
 		id = cred.ID
 	}
-	c, e := dial(device, id)
+	c, e := dialContext(ctx, device, id)
 	if e != nil {
 		return nil, e
 	}
@@ -125,7 +135,8 @@ func Connect(ctx context.Context, device Device, id string, cred *Credentials) (
 	// Session-level SETUP already allocated receiver resources, even if later setup fails.
 	s.active.Store(true)
 	if port := number(response["eventPort"]); port > 0 && port <= 65535 {
-		s.event, e = net.DialTimeout("tcp4", net.JoinHostPort(device.Address, strconv.Itoa(int(port))), 5*time.Second)
+		d := net.Dialer{Timeout: 5 * time.Second}
+		s.event, e = d.DialContext(ctx, "tcp4", net.JoinHostPort(device.Address, strconv.Itoa(int(port))))
 		if e != nil {
 			return nil, e
 		}
@@ -404,9 +415,14 @@ func (s *Session) Stream(ctx context.Context, pcm io.Reader, progress func(time.
 			err = fmt.Errorf("%w: %w", ErrSessionNotStarted, err)
 		}
 	}()
-	if err := s.waitForClock(ctx); err != nil {
-		return err
+	trace := TraceFrom(ctx)
+	clockStart := time.Now()
+	clockErr := s.waitForClock(ctx)
+	trace.Log("clock", clockStart, "ptp=%t err=%v", s.clock != nil && s.clock.ptp, clockErr)
+	if clockErr != nil {
+		return clockErr
 	}
+	packetStart := time.Now()
 	var start time.Time
 	var samples int64
 	lastSync := time.Time{}
@@ -467,6 +483,9 @@ func (s *Session) Stream(ctx context.Context, pcm io.Reader, progress func(time.
 		s.mu.Unlock()
 		if _, e = s.data.WriteToUDP(packet, s.target); e != nil {
 			return e
+		}
+		if s.counter == initialCounter {
+			trace.Log("first_packet", packetStart, "receiver_lead_ms=%d", s.lead.Milliseconds())
 		}
 		s.seq++
 		s.stamp += Frames

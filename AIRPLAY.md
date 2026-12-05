@@ -9,7 +9,7 @@ implemented locally.
 ## Data path and ownership
 
 `Remote` owns queue/order, gain, selected output and the audible progress estimate.
-A cancellable worker acquires a normalized WAV cache lease (signed 16-bit stereo PCM at 44100 Hz, with effective ReplayGain baked in). A miss finishes conversion before receiver setup; a hit reads PCM directly without FFmpeg. Seek uses a sample-aligned offset within the data chunk. Sequential playback prefetches one successor; shuffle order is unchanged. Cache eviction and manual clearing preserve active leases.
+A cancellable worker acquires a normalized WAV cache lease (signed 16-bit stereo PCM at 44100 Hz, with effective ReplayGain baked in). On a miss, FFmpeg produces a private WAV while the sender establishes a fresh receiver connection. Playback begins reading at the requested offset after 100 ms of samples are available or the decoder finishes. Successful conversion publishes the completed WAV for subsequent playback and HTTP previews. A hit reads PCM directly without FFmpeg. Seek uses a sample-aligned offset within the data chunk. Sequential playback prefetches one successor; shuffle order is unchanged. Cache eviction and manual clearing preserve active leases.
 The AirPlay session frames it as verbatim ALAC (352 samples/channel), encrypts
 and paces RTP packets. It retains a bounded retransmission window. Audio nonces
 use a 64-bit counter independent of the 16-bit RTP sequence to avoid nonce reuse.
@@ -59,7 +59,7 @@ restores queue/position paused and disarms timers. Refresh outputs after restart
   track/disc number and duration), initial RTP progress including seeks, and
   volume. Artwork is disabled by default (including image/none requests).
   With `HARMONIA_AIRPLAY_ARTWORK=true`, JPEG/PNG covers (up to 8 MiB) are sent on each playback session,
-  including track changes and resumed connections; missing/invalid covers send
+  including track changes. On a reused session, unchanged same-track metadata and cover are skipped while progress is refreshed. Missing/invalid covers send
   an image/none clear request. A complete artwork rejection is logged without aborting
   audio; a transport failure before audio starts triggers one reconnect without artwork. Receiver UI support varies; MediaRemote artwork/UI, remote-button
   integration, Home stereo groups and automatic reconnect are not implemented.
@@ -74,6 +74,8 @@ sample packing, sequence wrap, malformed messages, and a loopback receiver that
 performs the transient handshake, event acknowledgement, timing and retransmit.
 The loopback receiver is a protocol fixture, not evidence of hardware support.
 Fuzz targets cover binary plist and DNS message parsing.
+
+Set `HARMONIA_AIRPLAY_TRACE=true` and restart the server (recreate the container with Compose) to enable AirPlay timing logs. The default is off. Look for `AirPlay trace` and group entries by output and generation. Each entry includes the stage duration and elapsed time since playback startup in milliseconds. Decoder preparation and connection setup overlap. The first RTP packet includes the receiver scheduling lead. Flush, session expiration and retry entries explain why playback opened a new connection.
 
 Playback failures are logged as `AirPlay playback failed` with output, receiver
 address, track and position. Timing socket errors retain the underlying UDP

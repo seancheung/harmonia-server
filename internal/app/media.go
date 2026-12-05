@@ -112,6 +112,12 @@ func (c *Cache) Clear() {
 	c.trimLocked(0)
 }
 func (c *Cache) Acquire(ctx context.Context, t Track, input string, rule Conversion, gain *float64) (string, func(), error) {
+	return c.acquire(ctx, t, input, rule, gain, nil)
+}
+
+// onMiss can attach a reader to the private output before FFmpeg starts.
+// Publication, cancellation and eviction still use the same cache lease.
+func (c *Cache) acquire(ctx context.Context, t Track, input string, rule Conversion, gain *float64, onMiss func(string) error) (string, func(), error) {
 	// Keep the legacy empty identity slot so ordinary HTTP cache keys survive.
 	// Effective gain already fully describes the volume filter.
 	data, _ := json.Marshal([]any{t.ID, t.Modified, t.Size, t.Revision, rule.Codec, rule.OutputBitrate, rule.OutputSampleRate, rule.OutputChannels, gain, ""})
@@ -162,6 +168,12 @@ func (c *Cache) Acquire(ctx context.Context, t Track, input string, rule Convers
 	}
 	p := temp.Name()
 	temp.Close()
+	if onMiss != nil {
+		if err := onMiss(p); err != nil {
+			_ = os.Remove(p)
+			return "", nil, err
+		}
+	}
 	args := []string{"-v", "error", "-nostdin", "-i", input, "-map", "0:a:0", "-vn"}
 	codec := map[string]string{"mp3": "libmp3lame", "opus": "libopus", "flac": "flac", "aac": "aac", "wav": "pcm_s16le"}[rule.Codec]
 	format := map[string]string{"mp3": "mp3", "opus": "ogg", "flac": "flac", "aac": "adts", "wav": "wav"}[rule.Codec]
@@ -180,6 +192,11 @@ func (c *Cache) Acquire(ctx context.Context, t Track, input string, rule Convers
 	}
 	if rule.Codec == "wav" {
 		args = append(args, "-rf64", "auto")
+		if onMiss != nil {
+			// The growing WAV contains only PCM after the data header. Flush the
+			// muxer per packet so the first samples are visible during conversion.
+			args = append(args, "-map_chapters", "-1", "-flush_packets", "1")
+		}
 	}
 	args = append(args, "-f", format, "-y", p)
 	cmd := exec.CommandContext(ctx, c.ffmpeg, args...)

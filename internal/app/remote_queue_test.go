@@ -55,6 +55,8 @@ func queueReaderFixture(t *testing.T) (*remoteQueueReader, *queueTestSession, []
 
 func TestRemoteQueueJoinsSamplesAndAudibleHistory(t *testing.T) {
 	q, s, want, released := queueReaderFixture(t)
+	// The active, still-decoding WAV has no final frame count yet.
+	q.current.frames = 0
 	got := make([]byte, len(want))
 	if _, err := io.ReadFull(q, got); err != nil {
 		t.Fatal(err)
@@ -385,5 +387,47 @@ func TestRemoteContinuousPreparationPolicies(t *testing.T) {
 	}
 	if active.Load() != 0 {
 		t.Fatal("preparation leaked PCM")
+	}
+}
+
+type decodingQueuePCM struct {
+	ctx  context.Context
+	data *bytes.Reader
+}
+
+func (p decodingQueuePCM) Read(dst []byte) (int, error) {
+	if err := p.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return p.data.Read(dst)
+}
+
+func TestQueueHandsOffLiveSuccessor(t *testing.T) {
+	q, session, _, _ := queueReaderFixture(t)
+	a, _, _ := continuousFixture(t)
+	q.r.app = a
+	samples := bytes.Repeat([]byte{7}, 24)
+	var decoderCtx context.Context
+	q.r.openPCM = func(ctx context.Context, _ Track, _ string, _ RemoteSaved) (io.Reader, func(), error) {
+		decoderCtx = ctx
+		return decodingQueuePCM{ctx, bytes.NewReader(samples)}, func() {}, nil
+	}
+	q.next.close()
+	q.next = q.r.prepareTrack(q.ctx, q.current.saved)
+	<-q.next.done
+	if q.next.track == nil || q.next.track.frames != 0 {
+		t.Fatal("expected primed successor of unknown length")
+	}
+	got, err := io.ReadAll(q)
+	if err != nil || len(got) != 12+len(samples) || !bytes.Equal(got[12:], samples) {
+		t.Fatalf("lost live successor at handoff: %x, %v", got, err)
+	}
+	if len(session.frames) != 1 || session.frames[0] != 3 || q.current.frames != 6 {
+		t.Fatalf("wrong sample boundary or length: %v, %d", session.frames, q.current.frames)
+	}
+	select {
+	case <-decoderCtx.Done():
+	default:
+		t.Fatal("successor retained decoder after EOF")
 	}
 }

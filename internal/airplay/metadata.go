@@ -27,6 +27,7 @@ func optionalMetadataError(_ message, err error) error {
 }
 
 type TrackMetadata struct {
+	PlaybackID                            string // Local queue occurrence, used to distinguish a resume from a newly selected item.
 	ID, Title, Artist, Album, AlbumArtist string
 	HasArtwork                            bool
 	Number, Disc                          int
@@ -93,11 +94,23 @@ func (s *Session) metadataAt(track TrackMetadata, stamp uint32) error {
 			return err
 		}
 	}
-	if s.metadata.Known && !s.metadata.Text {
+	track.Position = 0 // Progress is sent on every resume; the DMAP fields are static.
+	if track.ID == "" || track.ID != s.lastMetadata.ID || track.PlaybackID != s.lastMetadata.PlaybackID {
+		s.artworkSent = false
+	}
+	if !s.flushedAt.IsZero() && track.ID != "" && s.lastMetadata == track {
 		return nil
 	}
+	if s.metadata.Known && !s.metadata.Text {
+		s.lastMetadata = track
+		return nil
+	}
+	static := track
 	track.HasArtwork = track.HasArtwork && (!s.metadata.Known || s.metadata.Artwork)
 	m, err := s.ctrl.request("SET_PARAMETER", "", "application/x-dmap-tagged", trackDMAP(track), headers)
+	if err == nil {
+		s.lastMetadata = static
+	}
 	return optionalMetadataError(m, err)
 }
 
@@ -127,12 +140,21 @@ func (s *Session) artworkAt(data []byte, stamp uint32) error {
 			return errors.New("AirPlay artwork must be JPEG or PNG")
 		}
 	}
+	digest := sha256.Sum256(data)
+	if !s.flushedAt.IsZero() && s.artworkSent && s.lastArtwork == digest {
+		return nil
+	}
+	s.artworkSent = false
 	response, err := s.ctrl.request("SET_PARAMETER", "", typ, data, map[string]string{"RTP-Info": fmt.Sprintf("rtptime=%d", stamp)})
 	if err != nil && response.line == "" {
 		// A missing response leaves the control stream unusable, unlike a
 		// complete RTSP rejection of optional artwork.
 		s.fail(err)
 		return fmt.Errorf("%w: %w", ErrArtworkTransport, err)
+	}
+	if err == nil {
+		s.artworkSent = true
+		s.lastArtwork = digest
 	}
 	return err
 }

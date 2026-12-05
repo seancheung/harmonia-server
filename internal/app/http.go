@@ -17,7 +17,7 @@ import (
 type Config struct {
 	Listen, DataDir, CacheDir, FFprobe, FFmpeg, Origin, Token string
 	DisableAirPlay                                            bool
-	AirPlayArtwork                                            bool
+	AirPlayArtwork, AirPlayTrace                              bool
 }
 
 func env(k, v string) string {
@@ -35,7 +35,8 @@ func ConfigFromEnv() Config {
 	if err != nil {
 		log.Printf("Invalid HARMONIA_AIRPLAY_ARTWORK value; using false")
 	}
-	return Config{AirPlayArtwork: artwork, Listen: env("HARMONIA_LISTEN", ":8090"), DataDir: env("HARMONIA_DATA", "./data"), CacheDir: env("HARMONIA_CACHE", "./cache"), FFprobe: env("HARMONIA_FFPROBE", "ffprobe"), FFmpeg: env("HARMONIA_FFMPEG", "ffmpeg"), Origin: env("HARMONIA_ORIGIN", "http://localhost:5173,http://127.0.0.1:5173"), Token: os.Getenv("HARMONIA_TOKEN"), DisableAirPlay: disabled}
+	trace, _ := strconv.ParseBool(env("HARMONIA_AIRPLAY_TRACE", "false"))
+	return Config{AirPlayTrace: trace, AirPlayArtwork: artwork, Listen: env("HARMONIA_LISTEN", ":8090"), DataDir: env("HARMONIA_DATA", "./data"), CacheDir: env("HARMONIA_CACHE", "./cache"), FFprobe: env("HARMONIA_FFPROBE", "ffprobe"), FFmpeg: env("HARMONIA_FFMPEG", "ffmpeg"), Origin: env("HARMONIA_ORIGIN", "http://localhost:5173,http://127.0.0.1:5173"), Token: os.Getenv("HARMONIA_TOKEN"), DisableAirPlay: disabled}
 }
 
 type App struct {
