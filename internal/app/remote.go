@@ -742,6 +742,9 @@ func (r *Remote) command(b remoteCommand) error {
 		id := ""
 		if len(b.Outputs) == 1 {
 			id = b.Outputs[0]
+			if saved.Output == id {
+				return nil
+			}
 			r.mu.Lock()
 			device, ok := r.devices[id]
 			r.mu.Unlock()

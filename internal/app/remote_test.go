@@ -320,6 +320,12 @@ func TestOutputSwitchStopsAndReadsVolume(t *testing.T) {
 	a, sessions := remoteFixture(t)
 	remoteOK(t, a, map[string]any{"action": "start", "ids": []string{"a"}, "playing": true})
 	old := awaitSession(t, sessions)
+	remoteOK(t, a, map[string]any{"action": "outputs", "outputs": []string{"speaker"}})
+	select {
+	case <-old.done:
+		t.Fatal("joining the active output stopped its session")
+	default:
+	}
 	a.remote.mu.Lock()
 	a.remote.devices["other"] = airplay.Device{ID: "other"}
 	a.remote.mu.Unlock()
