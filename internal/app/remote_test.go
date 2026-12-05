@@ -800,17 +800,17 @@ func (s *pauseTestSession) Stream(ctx context.Context, _ io.Reader, progress fun
 }
 
 func TestRemoteWarmPauseAndReplay(t *testing.T) {
-	for _, scenario := range []string{"resume", "replay", "flush-rejected", "resume-failed", "expired", "output-released"} {
+	for _, scenario := range []string{"resume", "replay", "flush-rejected", "resume-failed", "next-flush-rejected", "next-resume-failed", "expired", "output-released"} {
 		t.Run(scenario, func(t *testing.T) {
 			a, _ := remoteFixture(t)
 			r := a.remote
 			sessions := make(chan *pauseTestSession, 3)
 			r.connect = func(context.Context, airplay.Device, string, *airplay.Credentials) (remoteSession, error) {
 				s := &pauseTestSession{testAirplaySession: &testAirplaySession{done: make(chan struct{})}, segments: make(chan time.Duration, 3)}
-				if scenario == "flush-rejected" {
+				if scenario == "flush-rejected" || scenario == "next-flush-rejected" {
 					s.flushErr = errors.New("unsupported FLUSH")
 				}
-				if scenario == "resume-failed" {
+				if scenario == "resume-failed" || scenario == "next-resume-failed" {
 					s.resumeErr = errors.New("receiver disconnected")
 				}
 				sessions <- s
@@ -837,9 +837,23 @@ func TestRemoteWarmPauseAndReplay(t *testing.T) {
 					t.Fatal("no audio on expected connection")
 				}
 			}
-			remoteOK(t, a, map[string]any{"action": "start", "ids": []string{"a"}})
+			remoteOK(t, a, map[string]any{"action": "start", "ids": []string{"a", "b"}})
 			first := nextSession()
 			checkPosition(first, 0)
+			if strings.HasPrefix(scenario, "next-") {
+				remoteOK(t, a, map[string]any{"action": "next"})
+				second := nextSession()
+				checkPosition(second, 0)
+				if second.metadata.ID != "b" {
+					t.Fatalf("fallback started %s instead of selected track", second.metadata.ID)
+				}
+				select {
+				case <-first.done:
+				default:
+					t.Fatal("failed connection was not released")
+				}
+				return
+			}
 			if scenario == "replay" {
 				remoteOK(t, a, map[string]any{"action": "seek", "position": 0})
 				checkPosition(first, 0)
@@ -848,9 +862,9 @@ func TestRemoteWarmPauseAndReplay(t *testing.T) {
 			remoteOK(t, a, map[string]any{"action": "pause"})
 			remoteWait(t, r, func() bool { return r.state == "pause" && r.saved.Position == 250 })
 			if scenario == "expired" {
-				r.commands.Lock()
+				r.mu.Lock()
 				r.holdUntil = time.Now().Add(-time.Second)
-				r.commands.Unlock()
+				r.mu.Unlock()
 			} else if scenario == "output-released" {
 				remoteOK(t, a, map[string]any{"action": "outputs", "outputs": []string{}})
 			}
@@ -881,5 +895,74 @@ func TestRemoteWarmPauseAndReplay(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRemoteManualTrackChangesKeepSessionAcrossCancelledPreparation(t *testing.T) {
+	a, _ := remoteFixture(t)
+	r := a.remote
+	connected := make(chan *pauseTestSession, 5)
+	r.connect = func(context.Context, airplay.Device, string, *airplay.Credentials) (remoteSession, error) {
+		s := &pauseTestSession{testAirplaySession: &testAirplaySession{done: make(chan struct{})}, segments: make(chan time.Duration, 4)}
+		connected <- s
+		return s, nil
+	}
+	preparing := make(chan struct{})
+	cancelled := make(chan struct{})
+	var firstB sync.Once
+	r.openPCM = func(ctx context.Context, track Track, _ string, _ RemoteSaved) (io.Reader, func(), error) {
+		if track.ID == "b" {
+			firstB.Do(func() {
+				close(preparing)
+				<-ctx.Done()
+				close(cancelled)
+			})
+		}
+		// Even a decoder that returns data just after cancellation must not
+		// gain ownership of the held session or publish track B's metadata.
+		return bytes.NewReader(make([]byte, 64)), func() {}, nil
+	}
+	remoteOK(t, a, map[string]any{"action": "start", "ids": []string{"a", "b", "c"}})
+	var first *pauseTestSession
+	select {
+	case first = <-connected:
+	case <-time.After(time.Second):
+		t.Fatal("first track did not connect")
+	}
+	check := func(id string) {
+		t.Helper()
+		select {
+		case position := <-first.segments:
+			if first.metadata.ID != id || position != 0 {
+				t.Fatalf("playing %v at %v, want %v at zero", first.metadata.ID, position, id)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("no %s on the original session", id)
+		}
+	}
+	check("a")
+	remoteOK(t, a, map[string]any{"action": "next"})
+	select {
+	case <-preparing:
+	case <-time.After(time.Second):
+		t.Fatal("second track did not enter preparation")
+	}
+	remoteOK(t, a, map[string]any{"action": "next"})
+	check("c")
+	select {
+	case <-cancelled:
+	default:
+		t.Fatal("intermediate decoder was not cancelled")
+	}
+	remoteOK(t, a, map[string]any{"action": "previous"})
+	check("b")
+	remoteOK(t, a, map[string]any{"action": "select", "index": 0})
+	check("a")
+	remoteOK(t, a, map[string]any{"action": "start", "ids": []string{"b", "c"}, "index": 1, "gainContext": "album"})
+	check("c")
+	select {
+	case <-connected:
+		t.Fatal("manual track change reconnected")
+	default:
 	}
 }

@@ -21,7 +21,7 @@ not claim that hardware is audibly rendering: progress follows the negotiated
 sender timeline. A receiver that accepts packets but stays silent needs hardware
 investigation.
 
-Pause stops the decoder and flushes buffered receiver audio. A successful flush keeps the session and its clock available for up to 30 seconds. Resume reopens the cached PCM at the saved audible position. Replaying the same track from zero can also reuse the connection. A rejected flush, expired session or failed resume falls back to a fresh connection. Other seeks, track changes and output changes close the transport. On a fresh PTP connection, successful timing replies during setup count toward the 2.5-second settling window.
+Pause stops the decoder and flushes buffered receiver audio. A successful flush keeps the session and its clock available for up to 30 seconds. Resume reopens the cached PCM at the saved audible position. Manual next, previous, queue selection and starting another collection can all reuse the connection. The worker takes the flushed session when the selected audio is ready, so replacing an in-flight selection can cancel its preparation and keep the same connection for the final track. A rejected flush, expired session or failed resume falls back to a fresh connection. Seeking to a nonzero position and changing outputs close the transport. On a fresh PTP connection, successful timing replies during setup count toward the 2.5-second settling window.
 The next worker waits for the previous transport lifetime to end before binding
 clock ports. The queue is not mirrored into a remote service. Finish-track timers
 suppress local automatic advancement without deleting queue entries. A restart
