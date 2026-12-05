@@ -41,6 +41,7 @@ func TestTransientSessionWire(t *testing.T) {
 	serverDone := make(chan error, 1)
 	eventDone := make(chan error, 1)
 	audioKey := make(chan []byte, 1)
+	flushBoundary := make(chan string, 1)
 	senderPort := make(chan int, 1)
 	go func() {
 		serverDone <- func() error {
@@ -203,6 +204,9 @@ func TestTransientSessionWire(t *testing.T) {
 					}
 					return e
 				}
+				if strings.HasPrefix(m.line, "FLUSH ") {
+					flushBoundary <- m.header.Get("RTP-Info")
+				}
 				if e = reply(m, nil); e != nil {
 					return e
 				}
@@ -263,6 +267,40 @@ func TestTransientSessionWire(t *testing.T) {
 	}
 	if e = <-streamDone; e != nil {
 		t.Fatal(e)
+	}
+	nextSeq, nextStamp, nextCounter := session.seq, session.stamp, session.counter
+	if e = session.Flush(); e != nil {
+		t.Fatal(e)
+	}
+	if got := <-flushBoundary; got != fmt.Sprintf("seq=%d;rtptime=%d", nextSeq, nextStamp) {
+		t.Fatalf("incorrect flush boundary: %s", got)
+	}
+	if len(session.packets) != 0 {
+		t.Fatal("flushed packets still available for retransmission")
+	}
+	if e = session.Resume(); e != nil {
+		t.Fatal(e)
+	}
+	if e = session.Stream(ctx, bytes.NewReader(make([]byte, PCMBytes)), func(time.Duration) {}); e != nil {
+		t.Fatal(e)
+	}
+	_ = data.SetReadDeadline(time.Now().Add(time.Second))
+	for {
+		n, _, err := data.ReadFromUDP(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if binary.BigEndian.Uint16(b[2:]) != nextSeq {
+			continue
+		}
+		if b[1]&0x80 == 0 || binary.LittleEndian.Uint64(b[n-8:n]) != nextCounter || binary.BigEndian.Uint32(b[4:]) == nextStamp {
+			t.Fatal("resume did not mark a new segment with a fresh timestamp and continuous nonce")
+		}
+		copy(nonce[4:], b[n-8:n])
+		if _, err := aead(key).Open(nil, nonce, b[12:n-8], b[4:12]); err != nil {
+			t.Fatal("resumed audio payload", err)
+		}
+		break
 	}
 	if e = <-eventDone; e != nil {
 		t.Fatal(e)

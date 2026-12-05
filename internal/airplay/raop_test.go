@@ -114,7 +114,7 @@ func TestRAOPSession(t *testing.T) {
 					r := bufio.NewReader(conn)
 					expected := []string{"OPTIONS", "ANNOUNCE", "SETUP"}
 					if record {
-						expected = append(expected, "RECORD", "SET_PARAMETER", "SET_PARAMETER", "TEARDOWN")
+						expected = append(expected, "RECORD", "SET_PARAMETER", "SET_PARAMETER", "FLUSH", "OPTIONS", "TEARDOWN")
 					} else {
 						expected = append(expected, "GET_PARAMETER", "TEARDOWN")
 					}
@@ -199,6 +199,12 @@ func TestRAOPSession(t *testing.T) {
 				}
 				if packet[1] != 0xe0 || !bytes.Equal(packet[12:n], alac(pcm)) {
 					t.Fatal("incorrect audio datagram")
+				}
+				if e = s.Flush(); e != nil {
+					t.Fatal(e)
+				}
+				if e = s.Resume(); e != nil {
+					t.Fatal(e)
 				}
 				s.Close()
 			}

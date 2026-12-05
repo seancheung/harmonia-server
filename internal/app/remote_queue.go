@@ -62,7 +62,8 @@ func (r *Remote) prepareTrack(ctx context.Context, current RemoteSaved) *prepare
 	go func() {
 		defer close(p.done)
 		saved := planner.saved
-		track, path, err := trackFromState(r.app.store.Read(), saved.Queue[saved.Index])
+		id := saved.Queue[saved.Index]
+		track, path, err := trackFromState(r.app.store.TrackState(id), id)
 		if err != nil {
 			return
 		}

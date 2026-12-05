@@ -24,7 +24,7 @@ func TestContinuousAudioPacketsAcrossTrackAndSequenceBoundaries(t *testing.T) {
 	sender, receiver, controlSender, controlReceiver := listen(), listen(), listen(), listen()
 	key := bytes.Repeat([]byte{42}, 32)
 	s := &Session{secret: key, seq: 65535, stamp: 0xffffff00, ssrc: 123, lead: 10 * time.Millisecond, clock: &clockServer{}, data: sender, rtcp: controlSender, target: receiver.LocalAddr().(*net.UDPAddr), controlTarget: controlReceiver.LocalAddr().(*net.UDPAddr), packets: map[uint16][]byte{}}
-	s.clock.lastProbe.Store(time.Now().UnixNano())
+	s.clock.recordProbe(time.Now())
 	first := bytes.Repeat([]byte{1, 2, 3, 4}, Frames-3)
 	second := bytes.Repeat([]byte{5, 6, 7, 8}, Frames+9)
 	pcm := append(append([]byte{}, first...), second...)

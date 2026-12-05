@@ -27,6 +27,12 @@ type remoteSession interface {
 	Artwork([]byte) error
 	Close()
 }
+
+type resumableSession interface {
+	remoteSession
+	Flush() error
+	Resume() error
+}
 type RemoteSaved struct {
 	PlaybackSession string   `json:"playbackSession,omitempty"`
 	Listened        float64  `json:"listened,omitempty"`
@@ -80,6 +86,7 @@ type Remote struct {
 	openPCM                    func(context.Context, Track, string, RemoteSaved) (io.Reader, func(), error)
 	cancel                     context.CancelFunc
 	session                    remoteSession
+	workerDone                 chan struct{}
 	generation                 uint64
 	end                        chan remoteEnd
 	done                       chan struct{}
@@ -88,6 +95,10 @@ type Remote struct {
 	pairID                     string
 	pairExpiry                 *time.Timer
 	closed                     bool
+
+	// Held sessions are owned exclusively by the serialized command loop.
+	held      resumableSession
+	holdUntil time.Time
 }
 
 func NewRemote(a *App) (*Remote, error) {
@@ -178,9 +189,23 @@ func (r *Remote) saveIdentity() error {
 	return atomicJSON(filepath.Join(r.app.config.DataDir, "airplay-identity.json"), r.identity)
 }
 func (r *Remote) cancelPlayback() {
+	r.interruptPlayback(false)
+}
+
+func (r *Remote) releaseHeld() {
+	if r.held != nil {
+		r.held.Close()
+		r.held = nil
+	}
+}
+
+func (r *Remote) interruptPlayback(keep bool) {
+	if !keep {
+		r.releaseHeld()
+	}
 	r.mu.Lock()
 	r.generation++
-	cancel, session := r.cancel, r.session
+	cancel, session, done := r.cancel, r.session, r.workerDone
 	r.cancel = nil
 	r.session = nil
 	if len(r.saved.Queue) > 0 {
@@ -191,6 +216,19 @@ func (r *Remote) cancelPlayback() {
 	r.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if reusable, ok := session.(resumableSession); keep && ok {
+		// Wait for the packet writer to relinquish its sequence numbers. If it
+		// is blocked in receiver I/O, close the connection promptly instead.
+		select {
+		case <-done:
+			if reusable.Flush() == nil {
+				r.held = reusable
+				r.holdUntil = time.Now().Add(30 * time.Second)
+				return
+			}
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	if session != nil {
 		session.Close()
@@ -270,6 +308,9 @@ func (r *Remote) loop() {
 			r.commands.Unlock()
 		case <-tick.C:
 			r.commands.Lock()
+			if r.held != nil && !time.Now().Before(r.holdUntil) {
+				r.releaseHeld()
+			}
 			r.mu.Lock()
 			pause := false
 			if r.saved.Deadline > 0 && time.Now().UnixMilli() >= r.saved.Deadline {
@@ -392,7 +433,8 @@ func (r *Remote) start() error {
 	if saved.Index < 0 || saved.Index >= len(saved.Queue) {
 		return errors.New("queue is empty")
 	}
-	track, path, e := trackFromState(r.app.store.Read(), saved.Queue[saved.Index])
+	trackID := saved.Queue[saved.Index]
+	track, path, e := trackFromState(r.app.store.TrackState(trackID), trackID)
 	if e != nil {
 		return remoteTrackError{e}
 	}
@@ -402,6 +444,10 @@ func (r *Remote) start() error {
 	if device.RequiresAuth && !paired {
 		return errors.New("AirPlay output requires pairing; start pairing and enter its PIN")
 	}
+	var warm resumableSession
+	if time.Now().Before(r.holdUntil) {
+		warm, r.held = r.held, nil
+	}
 	r.cancelPlayback()
 	ctx, cancel := context.WithCancel(context.Background())
 	r.mu.Lock()
@@ -410,6 +456,8 @@ func (r *Remote) start() error {
 	}
 	saved.PlaybackSession = r.saved.PlaybackSession
 	r.cancel = cancel
+	done := make(chan struct{})
+	r.workerDone = done
 	r.state = "loading"
 	r.lastError = ""
 	generation := r.generation
@@ -417,8 +465,14 @@ func (r *Remote) start() error {
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
+		defer close(done)
 		r.playback.Lock()
 		defer r.playback.Unlock()
+		defer func() {
+			if warm != nil {
+				warm.Close()
+			}
+		}()
 		if ctx.Err() != nil {
 			return
 		}
@@ -436,6 +490,7 @@ func (r *Remote) start() error {
 			}
 		}
 		play := func() error {
+			queueHandled = false
 			pcm, release, e := r.openPCM(ctx, track, path, saved)
 			if e != nil {
 				return remoteTrackError{e}
@@ -446,23 +501,46 @@ func (r *Remote) start() error {
 			if paired {
 				credentials = &cred
 			}
-			session, e := r.connect(ctx, device, identity, credentials)
-			if e != nil {
-				return e
+			var session remoteSession
+			paused := warm
+			if paused != nil {
+				session, warm = warm, nil
+			} else {
+				session, e = r.connect(ctx, device, identity, credentials)
+				if e != nil {
+					return e
+				}
 			}
-			defer session.Close()
-			stop := context.AfterFunc(ctx, session.Close)
-			defer stop()
 			r.mu.Lock()
 			if generation != r.generation {
 				r.mu.Unlock()
+				session.Close()
 				return context.Canceled
 			}
 			r.session = session
 			volume := r.saved.Volume
 			setVolume := r.volumePending
 			r.mu.Unlock()
+			defer func() {
+				r.mu.Lock()
+				owned := r.session == session && generation == r.generation
+				if owned {
+					r.session = nil
+				}
+				r.mu.Unlock()
+				if owned {
+					session.Close()
+				}
+			}()
+			if paused != nil {
+				if err := paused.Resume(); err != nil {
+					return fmt.Errorf("%w: %w", airplay.ErrSessionNotStarted, err)
+				}
+			}
 			if e = session.Metadata(airplay.TrackMetadata{HasArtwork: !skipArtwork && len(artwork) > 0, ID: track.ID, Title: track.Title, Artist: track.Artist, Album: track.Album, AlbumArtist: track.AlbumArtist, Number: track.Number, Disc: track.Disc, Duration: time.Duration(track.Duration * float64(time.Second)), Position: time.Duration(saved.Position) * time.Millisecond}); e != nil {
+				if paused != nil {
+					return fmt.Errorf("%w: %w", airplay.ErrSessionNotStarted, e)
+				}
 				return e
 			}
 			if !skipArtwork {
@@ -476,6 +554,9 @@ func (r *Remote) start() error {
 			}
 			if setVolume {
 				if e = session.Volume(volume); e != nil {
+					if paused != nil {
+						return fmt.Errorf("%w: %w", airplay.ErrSessionNotStarted, e)
+					}
 					return e
 				}
 				r.mu.Lock()
@@ -510,15 +591,16 @@ func (r *Remote) start() error {
 			}
 			return nil
 		}
+		wasHeld := warm != nil
 		err := play()
 		if (errors.Is(err, airplay.ErrSessionNotStarted) || (!queueHandled && errors.Is(err, airplay.ErrArtworkTransport))) && ctx.Err() == nil {
 			log.Printf("AirPlay output %s closed before audio started; reconnecting once: %v", device.ID, err)
-			timer := time.NewTimer(500 * time.Millisecond)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
+			if !wasHeld {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(500 * time.Millisecond):
+				}
 			}
 			err = play()
 		}
@@ -541,6 +623,7 @@ func (r *Remote) start() error {
 		}
 		select {
 		case r.end <- remoteEnd{generation, err}:
+		case <-ctx.Done():
 		case <-r.done:
 		}
 	}()
@@ -607,7 +690,7 @@ func (r *Remote) command(b remoteCommand) error {
 		if len(ids) > 10000 {
 			return errors.New("queue exceeds 10000 tracks")
 		}
-		st := r.app.store.Read()
+		st := r.app.store.snapshot()
 		if b.Action == "start" && saved.Failure == "skip" {
 			known := make(map[string]bool, len(st.Tracks))
 			for _, track := range st.Tracks {
@@ -693,7 +776,8 @@ func (r *Remote) command(b remoteCommand) error {
 		if e := validate(b.IDs); e != nil {
 			return e
 		}
-		r.cancelPlayback()
+		replaying := saved.Index < len(saved.Queue) && saved.Queue[saved.Index] == b.IDs[b.Index] && (b.Playing == nil || *b.Playing)
+		r.interruptPlayback(replaying)
 		r.mu.Lock()
 		r.saved.Queue = append([]string{}, b.IDs...)
 		r.saved.Index = b.Index
@@ -713,15 +797,15 @@ func (r *Remote) command(b remoteCommand) error {
 		}
 	case "play":
 		return r.startWithPolicy()
-	case "pause", "local":
+	case "pause":
+		r.interruptPlayback(true)
+	case "local":
 		r.cancelPlayback()
-		if b.Action == "local" {
-			r.mu.Lock()
-			r.saved.Deadline = 0
-			r.saved.Waiting = false
-			r.saved.Finish = false
-			r.mu.Unlock()
-		}
+		r.mu.Lock()
+		r.saved.Deadline = 0
+		r.saved.Waiting = false
+		r.saved.Finish = false
+		r.mu.Unlock()
 	case "stop":
 		r.cancelPlayback()
 		r.mu.Lock()
@@ -756,7 +840,7 @@ func (r *Remote) command(b remoteCommand) error {
 		if len(tracks) > 0 && tracks[0].Duration > 0 && float64(b.Position) >= tracks[0].Duration*1000 {
 			return errors.New("seek position is beyond track duration")
 		}
-		r.cancelPlayback()
+		r.interruptPlayback(b.Position == 0)
 		r.mu.Lock()
 		r.saved.Position = b.Position
 		r.saved.Seeked = true
@@ -782,7 +866,7 @@ func (r *Remote) command(b remoteCommand) error {
 		if index < 0 || index >= len(saved.Queue) {
 			return errors.New("invalid queue index")
 		}
-		r.cancelPlayback()
+		r.interruptPlayback(index == saved.Index)
 		r.mu.Lock()
 		r.saved.Index = index
 		r.markShuffleLocked()

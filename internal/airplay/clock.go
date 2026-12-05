@@ -7,21 +7,20 @@ import (
 	"net"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
 type clockServer struct {
-	event, general *net.UDPConn
-	peer           net.IP
-	id             uint64
-	ptp            bool
-	fallbackErr    error
-	done           chan struct{}
-	wg             sync.WaitGroup
-	lastProbe      atomic.Int64
-	mu             sync.Mutex
-	failure        error
+	event, general        *net.UDPConn
+	peer                  net.IP
+	id                    uint64
+	ptp                   bool
+	fallbackErr           error
+	done                  chan struct{}
+	wg                    sync.WaitGroup
+	firstProbe, lastProbe time.Time
+	mu                    sync.Mutex
+	failure               error
 }
 
 // timingError keeps transport diagnostics out of client-facing error strings.
@@ -41,6 +40,26 @@ func Diagnostic(err error) string {
 		return fmt.Sprintf("%v: %s", err, timing.detail)
 	}
 	return fmt.Sprint(err)
+}
+
+// Start the settling window at the first successful timing reply, including
+// replies during receiver setup. A stale gap requires a new settling window.
+func (c *clockServer) recordProbe(now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !now.After(c.lastProbe) {
+		return
+	}
+	if c.lastProbe.IsZero() || now.Sub(c.lastProbe) >= ptpProbeTimeout {
+		c.firstProbe = now
+	}
+	c.lastProbe = now
+}
+
+func (c *clockServer) probeTimes() (time.Time, time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.firstProbe, c.lastProbe
 }
 
 func (c *clockServer) recordError(err error) {
@@ -172,7 +191,7 @@ func (c *clockServer) receive(socket *net.UDPConn) {
 			binary.BigEndian.PutUint64(out[16:], ntp(now))
 			binary.BigEndian.PutUint64(out[24:], ntp(time.Now()))
 			if c.send(socket, out, addr) {
-				c.lastProbe.Store(now.UnixNano())
+				c.recordProbe(now)
 			}
 			continue
 		}
@@ -208,7 +227,7 @@ func (c *clockServer) receive(socket *net.UDPConn) {
 					continue
 				}
 			}
-			c.lastProbe.Store(now.UnixNano())
+			c.recordProbe(now)
 		case 12:
 			if n < 44 {
 				continue

@@ -783,3 +783,103 @@ func testPCMBytes(pcm []byte) []byte {
 	b.Write(pcm)
 	return b.Bytes()
 }
+
+type pauseTestSession struct {
+	*testAirplaySession
+	flushErr, resumeErr error
+	segments            chan time.Duration
+}
+
+func (s *pauseTestSession) Flush() error  { return s.flushErr }
+func (s *pauseTestSession) Resume() error { return s.resumeErr }
+func (s *pauseTestSession) Stream(ctx context.Context, _ io.Reader, progress func(time.Duration)) error {
+	progress(250 * time.Millisecond)
+	s.segments <- s.metadata.Position
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestRemoteWarmPauseAndReplay(t *testing.T) {
+	for _, scenario := range []string{"resume", "replay", "flush-rejected", "resume-failed", "expired", "output-released"} {
+		t.Run(scenario, func(t *testing.T) {
+			a, _ := remoteFixture(t)
+			r := a.remote
+			sessions := make(chan *pauseTestSession, 3)
+			r.connect = func(context.Context, airplay.Device, string, *airplay.Credentials) (remoteSession, error) {
+				s := &pauseTestSession{testAirplaySession: &testAirplaySession{done: make(chan struct{})}, segments: make(chan time.Duration, 3)}
+				if scenario == "flush-rejected" {
+					s.flushErr = errors.New("unsupported FLUSH")
+				}
+				if scenario == "resume-failed" {
+					s.resumeErr = errors.New("receiver disconnected")
+				}
+				sessions <- s
+				return s, nil
+			}
+			nextSession := func() *pauseTestSession {
+				t.Helper()
+				select {
+				case s := <-sessions:
+					return s
+				case <-time.After(3 * time.Second):
+					t.Fatal("missing connection")
+					return nil
+				}
+			}
+			checkPosition := func(s *pauseTestSession, want time.Duration) {
+				t.Helper()
+				select {
+				case pos := <-s.segments:
+					if pos != want {
+						t.Fatalf("stream started at %v, want %v", pos, want)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("no audio on expected connection")
+				}
+			}
+			remoteOK(t, a, map[string]any{"action": "start", "ids": []string{"a"}})
+			first := nextSession()
+			checkPosition(first, 0)
+			if scenario == "replay" {
+				remoteOK(t, a, map[string]any{"action": "seek", "position": 0})
+				checkPosition(first, 0)
+				return
+			}
+			remoteOK(t, a, map[string]any{"action": "pause"})
+			remoteWait(t, r, func() bool { return r.state == "pause" && r.saved.Position == 250 })
+			if scenario == "expired" {
+				r.commands.Lock()
+				r.holdUntil = time.Now().Add(-time.Second)
+				r.commands.Unlock()
+			} else if scenario == "output-released" {
+				remoteOK(t, a, map[string]any{"action": "outputs", "outputs": []string{}})
+			}
+			if scenario == "expired" || scenario == "output-released" || scenario == "flush-rejected" {
+				select {
+				case <-first.done:
+				case <-time.After(time.Second):
+					t.Fatal("receiver not released")
+				}
+			}
+			if scenario == "output-released" {
+				return
+			}
+			remoteOK(t, a, map[string]any{"action": "play"})
+			if scenario == "resume" {
+				checkPosition(first, 250*time.Millisecond)
+				select {
+				case <-first.done:
+					t.Fatal("reused a closed session")
+				default:
+				}
+			} else {
+				checkPosition(nextSession(), 250*time.Millisecond)
+				select {
+				case <-first.done:
+				default:
+					t.Fatal("old session leaked")
+				}
+			}
+		})
+	}
+}

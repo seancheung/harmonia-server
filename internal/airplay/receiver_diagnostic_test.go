@@ -66,7 +66,8 @@ func TestReceiverTiming(t *testing.T) {
 		timer := time.NewTimer(8 * time.Second)
 		defer timer.Stop()
 		<-timer.C
-		t.Logf("timing request received=%v session error=%v", s.clock.lastProbe.Load() != 0, s.err())
+		_, last := s.clock.probeTimes()
+		t.Logf("timing request received=%v session error=%v", !last.IsZero(), s.err())
 		if os.Getenv("HARMONIA_TEST_RECEIVER_SILENCE") == "1" {
 			if err := s.Stream(ctx, bytes.NewReader(make([]byte, SampleRate*4*3)), func(time.Duration) {}); err != nil {
 				t.Fatal(err)
@@ -112,7 +113,7 @@ func TestReceiverTiming(t *testing.T) {
 				t.Log("receiver feedback has no rendering statistics")
 			}
 		}
-		if s.clock.lastProbe.Load() == 0 {
+		if _, last := s.clock.probeTimes(); last.IsZero() {
 			t.Fatal("receiver did not send timing requests")
 		}
 		return

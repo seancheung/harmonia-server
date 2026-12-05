@@ -31,6 +31,7 @@ type Session struct {
 	origin                uint32
 	counter               uint64
 	lead                  time.Duration
+	flushedAt             time.Time
 	done                  chan struct{}
 	once                  sync.Once
 	wg                    sync.WaitGroup
@@ -257,15 +258,16 @@ func (s *Session) retransmits() {
 		for i := 0; i < count; i++ {
 			s.mu.Lock()
 			b := s.packets[start+uint16(i)]
-			s.mu.Unlock()
 			if b != nil {
 				// Like OwnTone, resend original RTP on the audio channel: some
 				// receivers ignore control-channel encapsulated retransmissions.
 				if _, err := s.data.WriteToUDP(b, s.target); err != nil {
+					s.mu.Unlock()
 					s.fail(err)
 					return
 				}
 			}
+			s.mu.Unlock()
 		}
 	}
 }
@@ -310,11 +312,53 @@ func (s *Session) syncAudio(stamp uint32, at time.Time, first bool) error {
 
 const ptpProbeTimeout = 5 * time.Second
 
+// Flush runs after the old Stream has exited. Keep the negotiated transport,
+// clock and encryption counter, but discard every packet from the old segment.
+func (s *Session) Flush() error {
+	if err := s.err(); err != nil {
+		return err
+	}
+	if !s.ctrl.mu.TryLock() {
+		return errors.New("AirPlay control channel busy during pause")
+	}
+	defer s.ctrl.mu.Unlock()
+	s.mu.Lock()
+	clear(s.packets)
+	s.mu.Unlock()
+	s.flushedAt = time.Now()
+	headers := map[string]string{"RTP-Info": fmt.Sprintf("seq=%d;rtptime=%d", s.seq, s.stamp)}
+	_, err := s.ctrl.exchange("FLUSH", "", "", nil, headers, 500*time.Millisecond)
+	return err
+}
+
+func (s *Session) Resume() error {
+	if err := s.err(); err != nil {
+		return err
+	}
+	if _, last := s.clock.probeTimes(); s.clock.ptp && time.Since(last) >= ptpProbeTimeout {
+		return errors.New("paused AirPlay clock expired")
+	}
+	// Probe the control connection even on receivers that disable all metadata.
+	method, path := "POST", "/feedback"
+	if s.legacy {
+		method, path = "OPTIONS", "*"
+	}
+	if !s.ctrl.mu.TryLock() {
+		return errors.New("paused AirPlay control channel busy")
+	}
+	defer s.ctrl.mu.Unlock()
+	if _, err := s.ctrl.exchange(method, path, "", nil, nil, time.Second); err != nil {
+		return err
+	}
+	s.stamp += uint32(max(1, time.Since(s.flushedAt)*SampleRate/time.Second))
+	return nil
+}
+
 func (s *Session) clockTimeout(message string) error {
-	last := s.clock.lastProbe.Load()
+	_, last := s.clock.probeTimes()
 	status := "no successful timing replies"
-	if last != 0 {
-		status = fmt.Sprintf("last successful timing reply %s ago", time.Since(time.Unix(0, last)).Round(time.Millisecond))
+	if !last.IsZero() {
+		status = fmt.Sprintf("last successful timing reply %s ago", time.Since(last).Round(time.Millisecond))
 	}
 	return &timingError{message: message, detail: fmt.Sprintf("local=%s receiver=%s clock=%016x; %s", s.clock.event.LocalAddr(), s.clock.peer, s.clock.id, status)}
 }
@@ -324,23 +368,13 @@ func (s *Session) waitForClock(ctx context.Context) error {
 	defer deadline.Stop()
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
-	var firstProbe time.Time
 	for {
 		if err := s.err(); err != nil {
 			return err
 		}
-		last := s.clock.lastProbe.Load()
-		// Delay probes need not arrive every second. Apply the same freshness
-		// window during startup and streaming, while allowing PTP to settle.
-		if last != 0 && (!s.clock.ptp || time.Since(time.Unix(0, last)) < ptpProbeTimeout) {
-			if firstProbe.IsZero() {
-				firstProbe = time.Now()
-			}
-			if !s.clock.ptp || time.Since(firstProbe) >= 2500*time.Millisecond {
-				return nil
-			}
-		} else {
-			firstProbe = time.Time{}
+		first, last := s.clock.probeTimes()
+		if !last.IsZero() && (!s.clock.ptp || (time.Since(last) < ptpProbeTimeout && time.Since(first) >= 2500*time.Millisecond)) {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
@@ -362,9 +396,12 @@ var ErrSessionNotStarted = errors.New("AirPlay session closed before audio start
 // Stream reports the scheduled position, not proof of audible receiver output.
 func (s *Session) Stream(ctx context.Context, pcm io.Reader, progress func(time.Duration)) (err error) {
 	s.origin = s.stamp
+	initialCounter := s.counter
+	resumed := !s.flushedAt.IsZero()
+	s.flushedAt = time.Time{}
 	defer func() {
-		if s.counter == 0 && errors.Is(s.err(), io.EOF) && ctx.Err() == nil {
-			err = fmt.Errorf("%w: %v", ErrSessionNotStarted, s.err())
+		if err != nil && ctx.Err() == nil && ((resumed && s.counter == initialCounter) || (s.counter == 0 && errors.Is(s.err(), io.EOF))) {
+			err = fmt.Errorf("%w: %w", ErrSessionNotStarted, err)
 		}
 	}()
 	if err := s.waitForClock(ctx); err != nil {
@@ -381,7 +418,7 @@ func (s *Session) Stream(ctx context.Context, pcm io.Reader, progress func(time.
 		if e := s.err(); e != nil {
 			return e
 		}
-		if s.clock.ptp && time.Since(time.Unix(0, s.clock.lastProbe.Load())) > ptpProbeTimeout {
+		if _, last := s.clock.probeTimes(); s.clock.ptp && time.Since(last) > ptpProbeTimeout {
 			return s.clockTimeout("AirPlay PTP timing exchanges stopped")
 		}
 		n, e := io.ReadFull(pcm, buf)
@@ -421,7 +458,7 @@ func (s *Session) Stream(ctx context.Context, pcm io.Reader, progress func(time.
 		if e != nil {
 			return e
 		}
-		if s.counter == 0 {
+		if s.counter == initialCounter {
 			packet[1] |= 0x80
 		}
 		s.mu.Lock()

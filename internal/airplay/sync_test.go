@@ -59,7 +59,7 @@ func TestNTPDoesNotAdvanceWithoutTiming(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) || advanced {
 		t.Fatalf("error=%v advanced=%v", err, advanced)
 	}
-	s.clock.lastProbe.Store(time.Now().UnixNano())
+	s.clock.recordProbe(time.Now())
 	if err := s.waitForClock(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -69,11 +69,34 @@ func TestPTPStartupAcceptsSpacedDelayProbes(t *testing.T) {
 	// A recent successful reply remains valid while the clock settles, even
 	// when delay requests are spaced more than one second apart.
 	c := &clockServer{ptp: true}
-	c.lastProbe.Store(time.Now().Add(-1500 * time.Millisecond).UnixNano())
+	c.recordProbe(time.Now().Add(-1500 * time.Millisecond))
 	s := &Session{clock: c}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	if err := s.waitForClock(ctx); err != nil {
 		t.Fatalf("fresh PTP exchange rejected: %v", err)
+	}
+}
+
+func TestPTPSetupCountsExistingStableTimeAndResetsAfterProbeLoss(t *testing.T) {
+	c := &clockServer{ptp: true}
+	s := &Session{clock: c}
+	now := time.Now()
+	c.recordProbe(now.Add(-3 * time.Second))
+	c.recordProbe(now)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := s.waitForClock(ctx); err != nil {
+		t.Fatal("repeated settling after setup:", err)
+	}
+
+	c = &clockServer{ptp: true}
+	s.clock = c
+	c.recordProbe(now.Add(-10 * time.Second))
+	c.recordProbe(now)
+	ctx, stop := context.WithTimeout(context.Background(), 75*time.Millisecond)
+	defer stop()
+	if err := s.waitForClock(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("stale probe was used to bypass settling: %v", err)
 	}
 }
