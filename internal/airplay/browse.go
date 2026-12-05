@@ -1,9 +1,13 @@
 package airplay
 
 import (
+	"bytes"
 	"context"
 	"maps"
 	"net"
+	"net/netip"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +31,7 @@ func Browse(ctx context.Context, publish func(map[string]Device)) {
 	var workers sync.WaitGroup
 	var generation uint64
 	var last map[string]Device
+	var prefixes []netip.Prefix
 	snapshot := func() {
 		devices := map[string]Device{}
 		for _, l := range listeners {
@@ -37,7 +42,12 @@ func Browse(ctx context.Context, publish func(map[string]Device)) {
 				devices[id] = d
 			}
 		}
-		if !maps.Equal(last, devices) {
+		for id, d := range devices {
+			d.Endpoints = slices.Clone(d.Endpoints)
+			orderEndpoints(&d, prefixes)
+			devices[id] = d
+		}
+		if !reflect.DeepEqual(last, devices) {
 			last = maps.Clone(devices)
 			publish(devices)
 		}
@@ -47,6 +57,7 @@ func Browse(ctx context.Context, publish func(map[string]Device)) {
 		if err != nil {
 			return
 		}
+		prefixes = lanPrefixes(interfaces)
 		active := map[string]bool{}
 		for _, iface := range interfaces {
 			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagMulticast == 0 || iface.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
@@ -117,8 +128,9 @@ type recordKey struct {
 	target string
 }
 type liveRecord struct {
-	record  dnsRecord
-	expires time.Time
+	record   dnsRecord
+	expires  time.Time
+	received time.Time
 }
 type browseRecords map[recordKey]liveRecord
 
@@ -139,13 +151,32 @@ func (cache browseRecords) update(records []dnsRecord, now time.Time) {
 			if len(r.data) != 4 {
 				continue
 			}
+			key.target = net.IP(r.data).String()
+			if r.flush && r.ttl != 0 {
+				// A cache flush replaces the host's address set. Keep records
+				// refreshed in the last second so a split RRset survives.
+				for k, old := range cache {
+					if k.typ == 1 && k.name == r.name && now.Sub(old.received) >= time.Second {
+						old.expires = minTime(old.expires, now.Add(time.Second))
+						cache[k] = old
+					}
+				}
+			}
 		default:
 			continue
 		}
 		if r.ttl == 0 {
+			// A late remove callback can follow a replacement SRV or TXT.
+			old := cache[key].record
+			if key.typ == 16 && !bytes.Equal(r.data, old.data) {
+				continue
+			}
+			if key.typ == 33 && (r.port != old.port || !strings.EqualFold(r.target, old.target)) {
+				continue
+			}
 			delete(cache, key)
 		} else {
-			cache[key] = liveRecord{r, now.Add(time.Duration(r.ttl) * time.Second)}
+			cache[key] = liveRecord{record: r, received: now, expires: now.Add(time.Duration(r.ttl) * time.Second)}
 		}
 	}
 }
@@ -157,7 +188,12 @@ func (cache browseRecords) devices(now time.Time, ask func(string, uint16)) map[
 		}
 	}
 	services := map[string]*discoveredService{}
-	hosts := map[string]string{}
+	hosts := map[string][]string{}
+	for k := range cache {
+		if k.typ == 1 {
+			hosts[k.name] = append(hosts[k.name], k.target)
+		}
+	}
 	for k, v := range cache {
 		if k.typ != 12 {
 			continue
@@ -172,9 +208,7 @@ func (cache browseRecords) devices(now time.Time, ask func(string, uint16)) map[
 			records = append(records, entry.record)
 			if typ == 33 {
 				host := strings.ToLower(entry.record.target)
-				if a, ok := cache[recordKey{name: host, typ: 1}]; ok {
-					records = append(records, a.record)
-				} else {
+				if len(hosts[host]) == 0 {
 					ask(host, 1)
 				}
 			}
@@ -188,17 +222,29 @@ func (cache browseRecords) devices(now time.Time, ask func(string, uint16)) map[
 	return result
 }
 
-func listenForDevices(ctx context.Context, iface *net.Interface, publish func(map[string]Device)) {
+func listenForDevices(ctx context.Context, iface *net.Interface, publish func(map[string]Device)) error {
+	if systemBrowse != nil {
+		if err := systemBrowse(ctx, iface, publish); err == nil || ctx.Err() != nil {
+			return err
+		}
+	}
+	return browseMulticast(ctx, iface, publish)
+}
+
+// Set by platforms with a system Bonjour backend.
+var systemBrowse func(context.Context, *net.Interface, func(map[string]Device)) error
+
+func browseMulticast(ctx context.Context, iface *net.Interface, publish func(map[string]Device)) error {
 	group := &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
 	conn, err := net.ListenMulticastUDP("udp4", iface, group)
 	if err != nil {
-		return
+		return err
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
-	if enableMulticastLoopback(conn) != nil {
-		return
+	if err := enableMulticastLoopback(conn); err != nil {
+		return err
 	}
 	cache := browseRecords{}
 	asked := map[recordKey]time.Time{}
@@ -224,7 +270,7 @@ func listenForDevices(ctx context.Context, iface *net.Interface, publish func(ma
 			nextQuery = now.Add(30 * time.Second)
 		}
 		devices := cache.devices(now, ask)
-		if !maps.Equal(last, devices) {
+		if !reflect.DeepEqual(last, devices) {
 			last = devices
 			publish(devices)
 		}
@@ -234,7 +280,10 @@ func listenForDevices(ctx context.Context, iface *net.Interface, publish func(ma
 			if ne, ok := err.(net.Error); ok && ne.Timeout() {
 				continue
 			}
-			return
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
 		}
 		if n < 12 || buffer[2]&0x80 == 0 {
 			continue
@@ -244,4 +293,5 @@ func listenForDevices(ctx context.Context, iface *net.Interface, publish func(ma
 			cache.update(records, time.Now())
 		}
 	}
+	return nil
 }

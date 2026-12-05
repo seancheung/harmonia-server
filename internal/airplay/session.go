@@ -70,7 +70,11 @@ func dialContext(ctx context.Context, device Device, id string) (*control, error
 	}
 	return c, nil
 }
-func Connect(ctx context.Context, device Device, id string, cred *Credentials) (s *Session, err error) {
+func Connect(ctx context.Context, device Device, id string, cred *Credentials) (*Session, error) {
+	return tryEndpoints(ctx, device, func(ctx context.Context, d Device) (*Session, error) { return connectOne(ctx, d, id, cred) })
+}
+
+func connectOne(ctx context.Context, device Device, id string, cred *Credentials) (s *Session, err error) {
 	if device.Type == "AirPlay 1" {
 		return connectRAOP(ctx, device, id, true)
 	}

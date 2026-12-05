@@ -31,6 +31,9 @@ func parseVolume(body []byte) (int, error) {
 // ReadVolume never sends RECORD, audio packets or volume writes. Receivers may
 // require a temporary SETUP to expose their volume; RAOP also requires ANNOUNCE.
 func ReadVolume(ctx context.Context, device Device, id string, cred *Credentials) (int, error) {
+	return tryEndpoints(ctx, device, func(ctx context.Context, d Device) (int, error) { return readVolumeOne(ctx, d, id, cred) })
+}
+func readVolumeOne(ctx context.Context, device Device, id string, cred *Credentials) (int, error) {
 	if device.Type == "AirPlay 1" {
 		s, err := connectRAOP(ctx, device, id, false)
 		if err != nil {
@@ -47,7 +50,7 @@ func ReadVolume(ctx context.Context, device Device, id string, cred *Credentials
 	if cred != nil {
 		id = cred.ID
 	}
-	c, err := dial(device, id)
+	c, err := dialContext(ctx, device, id)
 	if err != nil {
 		return 0, err
 	}

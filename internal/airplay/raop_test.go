@@ -16,7 +16,7 @@ import (
 )
 
 func TestRAOPDiscovery(t *testing.T) {
-	hosts := map[string]string{"speaker.local.": "192.0.2.1"}
+	hosts := map[string][]string{"speaker.local.": {"192.0.2.1"}}
 	legacy := &discoveredService{name: "AABBCCDDEEFF@Speaker", host: "speaker.local.", port: 5000, txt: map[string]string{"cn": "0,1", "et": "0,1", "tp": "UDP"}}
 	services := map[string]*discoveredService{"aabbccddeeff@speaker._raop._tcp.local.": legacy}
 	got := devicesFromServices(services, hosts)

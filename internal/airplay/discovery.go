@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,17 +15,18 @@ import (
 )
 
 type Device struct {
-	ID                string          `json:"id"`
-	Name              string          `json:"name"`
-	Address           string          `json:"address"`
-	Port              int             `json:"port"`
-	Features          uint64          `json:"-"`
-	Metadata          MetadataSupport `json:"-"`
-	RequiresAuth      bool            `json:"requires_auth"`
-	Selected          bool            `json:"selected"`
-	Type              string          `json:"type"`
-	RSA               bool            `json:"-"`
-	UnsupportedReason string          `json:"unsupported_reason,omitempty"`
+	ID                string           `json:"id"`
+	Name              string           `json:"name"`
+	Endpoints         []netip.AddrPort `json:"endpoints,omitempty"`
+	Address           string           `json:"address"`
+	Port              int              `json:"port"`
+	Features          uint64           `json:"-"`
+	Metadata          MetadataSupport  `json:"-"`
+	RequiresAuth      bool             `json:"requires_auth"`
+	Selected          bool             `json:"selected"`
+	Type              string           `json:"type"`
+	RSA               bool             `json:"-"`
+	UnsupportedReason string           `json:"unsupported_reason,omitempty"`
 }
 
 func featureBits(v string) uint64 {
@@ -96,6 +99,7 @@ type dnsRecord struct {
 	name   string
 	typ    uint16
 	ttl    uint32
+	flush  bool
 	data   []byte
 	target string
 	port   int
@@ -131,7 +135,7 @@ func dnsRecords(b []byte) ([]dnsRecord, error) {
 		if p+n > len(b) {
 			return nil, errors.New("truncated DNS record")
 		}
-		r := dnsRecord{name: strings.ToLower(name), typ: typ, ttl: ttl, data: append([]byte{}, b[p:p+n]...)}
+		r := dnsRecord{name: strings.ToLower(name), typ: typ, ttl: ttl, flush: b[end+2]&0x80 != 0, data: append([]byte{}, b[p:p+n]...)}
 		if typ == 12 {
 			r.target, _, e = dnsName(b, p)
 		}
@@ -151,8 +155,7 @@ func dnsRecords(b []byte) ([]dnsRecord, error) {
 	return out, nil
 }
 
-// Legacy-unicast mDNS queries use an ephemeral source port so discovery does
-// not compete with the operating system's Bonjour/Avahi listener on UDP 5353.
+// Discover takes a bounded snapshot using the same discovery backend as Browse.
 func Discover(ctx context.Context) ([]Device, error) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
@@ -220,11 +223,28 @@ func Discover(ctx context.Context) ([]Device, error) {
 	if !succeeded {
 		return nil, errors.Join(failures...)
 	}
+	prefixes := lanPrefixes(interfaces)
+	for i := range out {
+		orderEndpoints(&out[i], prefixes)
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
 
 func discoverInterface(ctx context.Context, iface *net.Interface) ([]Device, error) {
+	if systemBrowse != nil {
+		window, cancel := context.WithTimeout(ctx, 1800*time.Millisecond)
+		var found map[string]Device
+		err := systemBrowse(window, iface, func(devices map[string]Device) { found = devices })
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			out := make([]Device, 0, len(found))
+			for _, device := range found {
+				out = append(out, device)
+			}
+			return out, err
+		}
+	}
 	// Explicitly select the outgoing interface: a VPN can own the default
 	// multicast route even when receivers are reachable on the local network.
 	conn, e := net.ListenMulticastUDP("udp4", iface, &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251)})
@@ -254,7 +274,7 @@ func discoverInterface(ctx context.Context, iface *net.Interface) ([]Device, err
 		return nil, sendError
 	}
 	services := map[string]*discoveredService{}
-	hosts := map[string]string{}
+	hosts := map[string][]string{}
 	deadline := time.Now().Add(1800 * time.Millisecond)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
@@ -281,7 +301,7 @@ func discoverInterface(ctx context.Context, iface *net.Interface) ([]Device, err
 	return devicesFromServices(services, hosts), nil
 }
 
-func applyRecords(records []dnsRecord, services map[string]*discoveredService, hosts map[string]string, ask func(string, uint16)) {
+func applyRecords(records []dnsRecord, services map[string]*discoveredService, hosts map[string][]string, ask func(string, uint16)) {
 	for _, r := range records {
 		if r.ttl == 0 {
 			continue
@@ -324,7 +344,10 @@ func applyRecords(records []dnsRecord, services map[string]*discoveredService, h
 			}
 		case 1:
 			if len(r.data) == 4 {
-				hosts[r.name] = net.IP(r.data).String()
+				address := net.IP(r.data).String()
+				if !slices.Contains(hosts[r.name], address) {
+					hosts[r.name] = append(hosts[r.name], address)
+				}
 			}
 		}
 	}
@@ -359,16 +382,20 @@ func preferDevice(a, b Device) Device {
 		}
 		return a
 	}
+	if a.Type == b.Type && a.UnsupportedReason == b.UnsupportedReason {
+		a.Endpoints = append(slices.Clone(a.Endpoints), b.Endpoints...)
+		orderEndpoints(&a, nil)
+	}
 	if b.Type == "AirPlay 2" && a.Type != "AirPlay 2" {
 		return b
 	}
 	return a
 }
-func devicesFromServices(services map[string]*discoveredService, hosts map[string]string) []Device {
+func devicesFromServices(services map[string]*discoveredService, hosts map[string][]string) []Device {
 	merged := map[string]Device{}
 	for key, s := range services {
-		address := hosts[s.host]
-		if address == "" || s.port == 0 {
+		addresses := hosts[s.host]
+		if len(addresses) == 0 || s.port <= 0 || s.port > 65535 {
 			continue
 		}
 		features := featureBits(s.txt["features"])
@@ -390,7 +417,16 @@ func devicesFromServices(services map[string]*discoveredService, hosts map[strin
 			id = key
 		}
 		id = deviceID(id)
-		d := Device{ID: id, Name: name, Address: address, Port: s.port, Features: features, Type: "AirPlay 2"}
+		d := Device{ID: id, Name: name, Features: features, Type: "AirPlay 2"}
+		for _, address := range addresses {
+			if ip, err := netip.ParseAddr(address); err == nil && ip.Is4() && !ip.IsUnspecified() && !ip.IsMulticast() {
+				d.Endpoints = append(d.Endpoints, netip.AddrPortFrom(ip, uint16(s.port)))
+			}
+		}
+		if len(d.Endpoints) == 0 {
+			continue
+		}
+		orderEndpoints(&d, nil)
 		if raop {
 			d.Type = "AirPlay 1"
 			d.Metadata = MetadataSupport{Known: true, Text: csvHas(s.txt["md"], "0"), Artwork: csvHas(s.txt["md"], "1"), Progress: csvHas(s.txt["md"], "2")}

@@ -49,7 +49,7 @@ func TestPTPSyncOwnToneLayout(t *testing.T) {
 }
 
 func TestDiscoveryAudioAndMetadataCapabilities(t *testing.T) {
-	hosts := map[string]string{"speaker.local.": "192.0.2.1"}
+	hosts := map[string][]string{"speaker.local.": {"192.0.2.1"}}
 	legacy := &discoveredService{name: "AABBCCDDEEFF@Speaker", host: "speaker.local.", port: 5000, txt: map[string]string{"cn": "1", "md": "0,2"}}
 	modern := &discoveredService{name: "Speaker", host: "speaker.local.", port: 7000, txt: map[string]string{"deviceid": "AA:BB:CC:DD:EE:FF", "features": "0x0,0x10000"}}
 	services := map[string]*discoveredService{"speaker._airplay._tcp.local.": modern, "speaker._raop._tcp.local.": legacy}

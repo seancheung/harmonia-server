@@ -31,7 +31,11 @@ restores queue/position paused and disarms timers. Refresh outputs after restart
 
 - IPv4 LAN DNS-SD for `_airplay._tcp` and `_raop._tcp`, including same-host
   receivers via multicast loopback. Duplicate device IDs are merged, preferring
-  AirPlay 2. RAOP-only receivers use AirPlay 1. Unsupported advertised capabilities
+  AirPlay 2. macOS builds with cgo subscribe to the system Bonjour service and its cached records.
+  Other builds and systems where Bonjour is unavailable use the native multicast browser.
+  The sender retains advertised IPv4 endpoints for the selected protocol and prefers addresses
+  on a directly connected LAN. A failed connection or handshake can fall back to another
+  advertised endpoint before streaming starts. RAOP-only receivers use AirPlay 1. Unsupported advertised capabilities
   remain visible with an incompatibility reason.
 - AirPlay 1 uses OPTIONS → ANNOUNCE (SDP) → SETUP (UDP) → RECORD. Supports
   plaintext ALAC or RSA-OAEP/SHA-1 wrapped AES-128-CBC, selected from TXT `et`.

@@ -183,6 +183,8 @@ func (s *queuePlaybackSession) Stream(ctx context.Context, reader io.Reader, pro
 func continuousFixture(t *testing.T) (*App, <-chan *queuePlaybackSession, *atomic.Int32) {
 	t.Helper()
 	a := testApp(t)
+	a.remote.stopDiscovery()
+	<-a.remote.discoveryDone
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "pcm"), []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)

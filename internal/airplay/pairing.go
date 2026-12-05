@@ -1,6 +1,7 @@
 package airplay
 
 import (
+	"context"
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -22,7 +23,10 @@ type Pairing struct {
 
 func (p *Pairing) Close() { p.ctrl.conn.Close() }
 func BeginPair(device Device, id string) (*Pairing, error) {
-	c, e := dial(device, id)
+	return tryEndpoints(context.Background(), device, func(ctx context.Context, d Device) (*Pairing, error) { return beginPairOne(ctx, d, id) })
+}
+func beginPairOne(ctx context.Context, device Device, id string) (*Pairing, error) {
+	c, e := dialContext(ctx, device, id)
 	if e != nil {
 		return nil, e
 	}

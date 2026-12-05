@@ -205,6 +205,8 @@ type structRW struct {
 
 var ErrPairingRequired = errors.New("AirPlay receiver requires PIN verification; open output settings to verify")
 
+var errPairingRejected = errors.New("AirPlay pairing rejected")
+
 type responseError struct{ status, message string }
 
 func (e *responseError) Error() string { return e.message }
@@ -317,7 +319,7 @@ func untlv(b []byte) (map[byte][]byte, error) {
 		if e[0] == 2 {
 			return nil, fmt.Errorf("%w (authentication rejected)", ErrPairingRequired)
 		}
-		return nil, fmt.Errorf("AirPlay pairing rejected (code %d)", e[0])
+		return nil, fmt.Errorf("%w (code %d)", errPairingRejected, e[0])
 	}
 	return m, nil
 }
